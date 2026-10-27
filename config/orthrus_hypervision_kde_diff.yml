@@ -1,0 +1,48 @@
+# Orthrus with KDE time encoding using timestamp DIFFERENCES for HyperVision
+# Based on orthrus_cicids_kde_diff.yml with HyperVision-specific settings
+#
+# Key difference from raw-timestamp KDE: computes KDE on inter-arrival times
+# (differences between consecutive timestamps) rather than raw timestamps.
+# This captures the temporal pattern/frequency of edge occurrences.
+#
+# HyperVision has only netflow nodes (IP addresses) and 9 edge types
+# (ICMP, TCP_ACK, TCP_ACK+FIN, TCP_ACK+RST, TCP_RST, TCP_SYN, TCP_SYN+ACK, UDP, UNKNOWN).
+
+_include_yml: orthrus_non_snooped_edge_ts
+
+# HyperVision specific construction settings
+construction:
+  node_label_features:
+    netflow: remote_ip, remote_port
+
+# KDE-specific parameters for timestamp difference encoding
+# Uses BayesianGaussianMixtureGPU (GPU-accelerated variational Bayesian GMM)
+# with MaxAbsScaler and k-means initialisation.
+# Fallback (base Orthrus encoder) for edges with < 10 timestamps (which gives >= 9 diffs).
+kde_params:
+  rkhs_dim: 20
+  min_occurrences: 10
+  bandwidth: 'scott'
+  n_quadrature_points: 10
+  time_dim: 50
+  kde_vectors_dir: kde_vectors_diff
+  feat_inference_dir: artifacts_hypervision
+  use_precomputed: true
+  use_timestamp_diffs: true
+  # BayesianGaussianMixtureGPU parameters
+  n_components: 100              # DP truncation level K (stick-breaking)
+  gamma: 5.0                     # DP concentration parameter
+  max_iter: 300                  # max CAVI iterations per batch
+  tol: 1.0e-4                    # convergence tolerance
+  patience: 20                   # early-stop patience
+  n_init: 1                      # number of independent restarts
+  init_method: 'kmeans'          # 'kmeans' (default) or 'linear'
+  truncate_threshold: 0.99       # cumulative weight cutoff for pruning components
+  max_n_per_edge: 50000          # subsample edges longer than this
+  chunk_size: 256                # edges processed per GPU batch
+
+training:
+  enable_batch_timing: true
+
+evaluation:
+  ground_truth_version: none

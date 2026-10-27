@@ -1,0 +1,32 @@
+# Orthrus with summary-stat time encoding (first_ts, last_ts, count) for HyperVision
+#
+# Instead of computing KDE/DPGMM density vectors for edges with >= 10 timestamps,
+# this config uses a simple 3-D vector (first_ts, last_ts, count) for EVERY edge.
+# All edges are reduced to a single representative in the graph, and the temporal
+# information is captured entirely by this 3-D summary vector.
+#
+# HyperVision has only netflow nodes (IP addresses) and 9 edge types
+# (ICMP, TCP_ACK, TCP_ACK+FIN, TCP_ACK+RST, TCP_RST, TCP_SYN, TCP_SYN+ACK, UDP, UNKNOWN).
+
+_include_yml: orthrus_non_snooped_edge_ts
+
+# HyperVision specific construction settings
+construction:
+  node_label_features:
+    netflow: remote_ip, remote_port
+
+# Summary-stat KDE parameters: (first_ts, last_ts, count) vectors for ALL edges
+kde_params:
+  rkhs_dim: 3
+  min_occurrences: 1
+  time_dim: 50
+  kde_vectors_dir: kde_vectors_red_orthrus
+  feat_inference_dir: artifacts_hypervision
+  use_precomputed: true
+  use_summary_stats: true
+
+training:
+  enable_batch_timing: true
+
+evaluation:
+  ground_truth_version: none

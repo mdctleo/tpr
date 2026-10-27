@@ -1,0 +1,122 @@
+{
+  "case1": {
+    "orthrus_kde_diff_ts": {
+      "THEIA_E3": {
+        "hash": "c28d96c41cede9e3310bc9b116da1351528842925556ffab94f1c4307f3b4f9f",
+        "wandb_run": ""
+      },
+      "CLEARSCOPE_E3": {
+        "hash": "b1a272412e59690a48c21c3c3822bacb5ac78c4c79e6f1cbff5bc5c55df1b520",
+        "wandb_run": ""
+      },
+      "CADETS_E3": {
+        "hash": "464adb37b25b8b70ea8c483afe4407581470ff58b9d0c04527171d3a48b6204b",
+        "wandb_run": ""
+      }
+    },
+    "kairos_kde_diff_ts": {
+      "THEIA_E3": {
+        "hash": "677e87aa1f9a1f67c6382b3f53798906030aeebcb5e01fbcf458634e01d0d9a4",
+        "wandb_run": ""
+      },
+      "CLEARSCOPE_E3": {
+        "hash": "172ef2a6683258d77b19747aad7f1d6363bfd46955c1cacfb97391876ded4b09",
+        "wandb_run": ""
+      },
+      "CADETS_E3": {
+        "hash": "0519f51197bde7e7e63203bf6c605ef84266ce4ea80cbf555a06d75d3f771ba0",
+        "wandb_run": ""
+      }
+    }
+  },
+  "case2": {
+    "orthrus_edge_kde_ts": {
+      "THEIA_E3": {
+        "hash": "5bc00fe8e4abd1944512005f5227a76425f757a5aa1b4255c68747b009de6a42",
+        "wandb_run": ""
+      },
+      "CLEARSCOPE_E3": {
+        "hash": "b1a272412e59690a48c21c3c3822bacb5ac78c4c79e6f1cbff5bc5c55df1b520",
+        "wandb_run": ""
+      },
+      "CADETS_E3": {
+        "hash": "25416b40e7b03bb3bfed33e7aa0da6f20aaeeb74da8d892bb43fbc7546a26e1e",
+        "wandb_run": ""
+      }
+    },
+    "kairos_kde_ts": {
+      "THEIA_E3": {
+        "hash": "220d572e226016b05b4af6853eafc8f7c7d6e0e25a1f9c1001a5803de705adf6",
+        "wandb_run": ""
+      },
+      "CLEARSCOPE_E3": {
+        "hash": "0ac725756289ad42c596bcc78daf3832d54d64ec4725a9c0b3a1566eb1f7e613",
+        "wandb_run": ""
+      },
+      "CADETS_E3": {
+        "hash": "5e827827a36d0e7886485468493cc240bf29da636186cf9a65729acb8ac007ae",
+        "wandb_run": ""
+      }
+    }
+  },
+  "case3": {
+    "orthrus_non_snooped_edge_ts_stats": {
+      "THEIA_E3": {
+        "hash": "4d97260d3fb249e330800ac9900c55c5b5632925b68649937d22d616f55787f0",
+        "wandb_run": ""
+      },
+      "CLEARSCOPE_E3": {
+        "hash": "6886770fd5238813e128b2e773b4cd06e2bca3b66ea0cc3527b7f4be6eb9c315",
+        "wandb_run": ""
+      },
+      "CADETS_E3": {
+        "hash": "6ea4e094094f3d5f2c516a03b97a1c31140ad53240e01430b0c23e34d9d38287",
+        "wandb_run": ""
+      }
+    },
+    "kairos_edge_ts_stats": {
+      "THEIA_E3": {
+        "hash": "0885e0d73ae468e5f5ac811055d2d8f766f94e3eaab0ea643265067da3f20eb4",
+        "wandb_run": ""
+      },
+      "CLEARSCOPE_E3": {
+        "hash": "60f520f503e187c7da43cc548485e633d64b2f5585229a569e9b78caafafcb6e",
+        "wandb_run": ""
+      },
+      "CADETS_E3": {
+        "hash": "face21975ec71f64ce6ab3c850f015a00e6c7fa55e2a472949a3cde443fcce40",
+        "wandb_run": ""
+      }
+    }
+  },
+  "case4": {
+    "orthrus_non_snooped": {
+      "THEIA_E3": {
+        "hash": "753cab92afa3de0c03a7c4c8bb8ed6cc510b2b8a535bfae97b6c5f2aace4ef0e",
+        "wandb_run": ""
+      },
+      "CLEARSCOPE_E3": {
+        "hash": "f53304deee7a133bbfffa2595ac2b2e2ee464e70338eb547f89c8a9a563ec32d",
+        "wandb_run": ""
+      },
+      "CADETS_E3": {
+        "hash": "503014d73ae1a68832dea0240589dcf6c75a351656226e329114d84a7c65f439",
+        "wandb_run": ""
+      }
+    },
+    "kairos": {
+      "THEIA_E3": {
+        "hash": "b57ff5f63585995925e020a60b0b3803a5b0f5c20c6bbfce95849dfb78a28771",
+        "wandb_run": ""
+      },
+      "CLEARSCOPE_E3": {
+        "hash": "0ac725756289ad42c596bcc78daf3832d54d64ec4725a9c0b3a1566eb1f7e613",
+        "wandb_run": ""
+      },
+      "CADETS_E3": {
+        "hash": "8c3afc875073d0a160d71ab0ebfba108e2d865bb0c78565a5d39bc95484dbdcb",
+        "wandb_run": ""
+      }
+    }
+  }
+}
