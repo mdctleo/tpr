@@ -13,6 +13,7 @@ Handles model training with:
 import copy
 import os
 import tracemalloc
+import time as _time
 from time import perf_counter as timer
 
 import numpy as np
@@ -25,6 +26,7 @@ from pidsmaker.factory import (
     optimizer_few_shot_factory,
 )
 from pidsmaker.tasks.batching import get_preprocessed_graphs
+from pidsmaker.utils import run_timing
 from pidsmaker.utils.utils import get_device, log, log_start, log_tqdm, set_seed
 
 # Import KDE debug logging (optional - won't fail if not available)
@@ -75,12 +77,19 @@ def main(cfg):
         torch.cuda.reset_peak_memory_stats(device=device)
     tracemalloc.start()
 
-    train_data, val_data, test_data, max_node_num = get_preprocessed_graphs(cfg)
+    with run_timing.timed("training", "data_load"):
+        train_data, val_data, test_data, max_node_num = get_preprocessed_graphs(cfg)
+    run_timing.set_value("training", "n_train_batches", sum(len(d) for d in train_data))
 
-    model = build_model(
-        data_sample=train_data[0][0], device=device, cfg=cfg, max_node_num=max_node_num
-    )
-    optimizer = optimizer_factory(cfg, parameters=set(model.parameters()))
+    # Model construction also reads the feature file and rebuilds the TDF vectors
+    # (timed separately by RKHSVectorLoader as features.read_s / features.rebuild_s)
+    with run_timing.timed("training", "model_build"):
+        model = build_model(
+            data_sample=train_data[0][0], device=device, cfg=cfg, max_node_num=max_node_num
+        )
+        optimizer = optimizer_factory(cfg, parameters=set(model.parameters()))
+    run_timing.set_value("training", "n_parameters", int(sum(p.numel() for p in model.parameters())))
+    run_timing.flush()
 
     # Initialize batch timing tracker if enabled
     # Works for both KDE configs (kde_params) and baseline configs (batch_timing_vectors_dir)
@@ -98,7 +107,14 @@ def main(cfg):
             # Check if kde_params has actual values (not just None placeholders)
             kde_params_kde_vectors_dir = getattr(cfg.kde_params, 'kde_vectors_dir', None) if hasattr(cfg, 'kde_params') else None
             
-            if kde_params_kde_vectors_dir:
+            _taint_override = os.environ.get("PIDS_TAINT_VECTORS_DIR")
+            if _taint_override:
+                # Same reference key set for every config (BASE, RED, TDF, hist/q), so the
+                # tainted-batch timings compare the same batches
+                kde_vectors_dir = _taint_override
+                min_occurrences = 10
+                config_type = "override"
+            elif kde_params_kde_vectors_dir:
                 # KDE config with kde_vectors_dir set
                 kde_vectors_dir = kde_params_kde_vectors_dir
                 min_occurrences = getattr(cfg.kde_params, 'min_occurrences', 10) or 10
@@ -163,7 +179,11 @@ def main(cfg):
         best_val_score, best_model, best_epoch = float("-inf"), None, None
 
         if not use_few_shot or (use_few_shot and epoch > 0):
+            run_timing.set_phase("train")
+            if run_timing.enabled():
+                run_timing._sync_cuda()
             start = timer()
+            cpu_start = _time.process_time()
             tracemalloc.start()
 
             # Before each epoch, we reset the memory
@@ -246,7 +266,13 @@ def main(cfg):
                     optimizer.step()
 
             tot_loss /= sum(len(dataset) for dataset in train_data)
+            if run_timing.enabled():
+                run_timing._sync_cuda()
             epoch_times.append(timer() - start)
+            run_timing.epoch_value("training", epoch, "train_s", round(epoch_times[-1], 4))
+            run_timing.epoch_value("training", epoch, "train_cpu_s",
+                                   round(_time.process_time() - cpu_start, 4))
+            run_timing.epoch_value("training", epoch, "loss", round(float(tot_loss), 6))
 
             _, peak_inference_cpu_memory = tracemalloc.get_traced_memory()
             peak_train_cpu_mem = max(peak_train_cpu_mem, peak_inference_cpu_memory / (1024**3))
@@ -257,7 +283,11 @@ def main(cfg):
                     1024**3
                 )
                 peak_train_gpu_mem = max(peak_train_gpu_mem, peak_inference_gpu_memory)
+                run_timing.epoch_value("training", epoch, "peak_gpu_gb", round(peak_inference_gpu_memory, 4))
                 torch.cuda.reset_peak_memory_stats(device=device)
+            run_timing.epoch_value("training", epoch, "peak_cpu_traced_gb",
+                                   round(peak_inference_cpu_memory / (1024**3), 4))
+            run_timing.flush()
 
             log(
                 f"[@epoch{epoch:02d}] Training finished - GPU memory: {peak_train_gpu_mem:.2f} GB | CPU memory: {peak_train_cpu_mem:.2f} GB | Mean Loss: {tot_loss:.4f}",
@@ -362,15 +392,17 @@ def main(cfg):
 
         # Test
         if (epoch + 1) % 2 == 0 or epoch == 0:
-            test_stats = inference_loop.main(
-                cfg=cfg,
-                model=model,
-                val_data=val_data,
-                test_data=test_data,
-                epoch=epoch,
-                split="all",
-            )
+            with run_timing.timed("inference", "pass", epoch=epoch):
+                test_stats = inference_loop.main(
+                    cfg=cfg,
+                    model=model,
+                    val_data=val_data,
+                    test_data=test_data,
+                    epoch=epoch,
+                    split="all",
+                )
             all_test_stats.append(test_stats)
+            run_timing.flush()
 
             wandb.log(
                 {
@@ -413,6 +445,26 @@ def main(cfg):
             ),
         }
     )
+
+    if run_timing.enabled():
+        run_timing.set_value("training", "epochs_run", len(epoch_times))
+        run_timing.set_value("training", "train_loop_s", round(float(np.sum(epoch_times)), 4))
+        run_timing.set_value("training", "train_epoch_mean_s", round(float(np.mean(epoch_times)), 4) if epoch_times else None)
+        run_timing.set_value("training", "peak_train_gpu_gb", round(peak_train_gpu_mem, 4))
+        run_timing.set_value("training", "peak_train_cpu_traced_gb", round(peak_train_cpu_mem, 4))
+        run_timing.set_value("inference", "total_s", round(float(sum(
+            v.get("pass_s", 0.0) for v in run_timing._data()["inference"]["epochs"].values())), 4))
+        if batch_tracker is not None:
+            run_timing.set_value("training", "batch_timing",
+                                 run_timing.batch_summary(r for r in batch_tracker.results if r.phase == "train"))
+        try:
+            from pidsmaker.kde_patch import kde_usage_counts
+            kde_n, fb_n = kde_usage_counts()
+            run_timing.set_value("features", "uses_with_vector", kde_n)
+            run_timing.set_value("features", "uses_fallback", fb_n)
+        except Exception:
+            pass
+        run_timing.flush()
 
     # Log batch timing summary and save results
     if batch_tracker is not None:

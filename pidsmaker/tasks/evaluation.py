@@ -1,4 +1,5 @@
 import os
+import time
 
 import wandb
 
@@ -14,6 +15,7 @@ from pidsmaker.detection.evaluation_methods.evaluation_utils import (
     compute_tw_labels,
     listdir_sorted,
 )
+from pidsmaker.utils import run_timing
 from pidsmaker.utils.labelling import get_GP_of_each_attack
 from pidsmaker.utils.utils import log
 
@@ -22,7 +24,8 @@ def standard_evaluation(cfg, evaluation_fn):
     test_losses_dir = os.path.join(cfg.training._edge_losses_dir, "test")
     val_losses_dir = os.path.join(cfg.training._edge_losses_dir, "val")
 
-    tw_to_malicious_nodes = compute_tw_labels(cfg)
+    with run_timing.timed("evaluation", "tw_labels", sync=False):
+        tw_to_malicious_nodes = compute_tw_labels(cfg)
 
     per_attack_enabled = getattr(cfg.dataset, "per_attack_test_graphs", False)
     test_file_to_attack_idx = dict(getattr(cfg.dataset, "test_file_to_attack_idx", []))
@@ -39,11 +42,14 @@ def standard_evaluation(cfg, evaluation_fn):
         listdir_sorted(test_losses_dir) if os.path.exists(test_losses_dir) else ["epoch_0"]
     )
     out_dir = cfg.evaluation._precision_recall_dir
+    run_timing.set_value("evaluation", "precision_recall_dir", os.path.abspath(out_dir))
+    run_timing.set_value("evaluation", "best_model_selection", cfg.evaluation.best_model_selection)
 
     save_files_to_wandb = cfg._experiment != "uncertainty"
 
     for model_epoch_dir in sorted_files:
         log(f"[@{model_epoch_dir}] - Test Evaluation", pre_return_line=True)
+        _t_eval = time.perf_counter()
 
         test_tw_path = os.path.join(test_losses_dir, model_epoch_dir)
         val_tw_path = os.path.join(val_losses_dir, model_epoch_dir)
@@ -155,6 +161,21 @@ def standard_evaluation(cfg, evaluation_fn):
             log(f"{k}: {v}")
 
         stats["epoch"] = int(model_epoch_dir.split("_")[-1])
+        if run_timing.enabled():
+            _ep = stats["epoch"]
+            run_timing.epoch_value("evaluation", _ep, "eval_s", round(time.perf_counter() - _t_eval, 4))
+            for _k, _v in stats.items():
+                if isinstance(_v, bool) or not isinstance(_v, (int, float)):
+                    try:  # numpy scalars
+                        import numpy as _np
+                        if isinstance(_v, _np.generic):
+                            _v = _v.item()
+                        else:
+                            continue
+                    except Exception:
+                        continue
+                run_timing.epoch_value("evaluation", _ep, _k, _v)
+            run_timing.flush()
 
         if save_files_to_wandb:
             # stats["simple_scores_img"] = wandb.Image(os.path.join(out_dir, f"simple_scores_{model_epoch_dir}.png"))

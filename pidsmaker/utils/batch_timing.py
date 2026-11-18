@@ -775,9 +775,17 @@ def load_kde_eligible_edges(kde_vectors_path: str, device: Optional[torch.device
     try:
         # Load .pt file
         data = torch.load(kde_vectors_path, map_location=device)
+
+        # TDF component files (compute_tdf_pids.py): keys and timestamp counts are stored directly
+        from pidsmaker.utils import tdf as _tdf
+        if _tdf.is_tdf_file(data):
+            edge_keys, edge_counts = _tdf.feature_keys_and_counts(data)
+            logger.info(f"Loaded {len(edge_keys)} TDF edges from {kde_vectors_path}")
+            return edge_keys, edge_counts
+
         edge_vectors = data.get('edge_vectors', {})
         metadata = data.get('metadata', {})
-        
+
         edge_keys = set(edge_vectors.keys())
         
         # Try to get occurrence counts from metadata if available

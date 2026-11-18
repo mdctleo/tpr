@@ -1,11 +1,64 @@
 import csv
+import hashlib
+import os
 import os.path
+import pickle
 from collections import defaultdict
 
 from pidsmaker.utils.utils import datetime_to_ns_time_US, init_database_connection, log
 
 
+# ----------------------------------------------------------------------------------------
+# Optional disk cache for the ground-truth lookups that need Postgres. They depend only on
+# the dataset's database, its ground-truth CSVs and attack windows (and mimicry files), not
+# on the run, so concurrent training jobs can evaluate without a live database once the
+# cache is primed. Enabled by PIDS_LABEL_CACHE_DIR; unset = original behaviour.
+# ----------------------------------------------------------------------------------------
+def _label_cache_path(cfg, name):
+    root = os.environ.get("PIDS_LABEL_CACHE_DIR")
+    if not root:
+        return None
+    mimicry = cfg.construction.mimicry_edge_num
+    key = repr((
+        cfg.dataset.name,
+        list(cfg.dataset.ground_truth_relative_path),
+        [list(x) for x in cfg.dataset.attack_to_time_window],
+        mimicry,
+        cfg.construction._mimicry_dir if (mimicry is not None and mimicry > 0) else None,
+    ))
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(root, cfg.dataset.name, f"{name}_{digest}.pkl")
+
+
+def _cached(cfg, name, compute):
+    path = _label_cache_path(cfg, name)
+    if path is not None and os.path.exists(path):
+        with open(path, "rb") as f:
+            return pickle.load(f)
+    value = compute()
+    if path is not None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.tmp{os.getpid()}"
+        with open(tmp, "wb") as f:
+            pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp, path)
+        log(f"Cached {name} -> {path}")
+    return value
+
+
 def get_ground_truth(cfg):
+    return _cached(cfg, "ground_truth", lambda: _get_ground_truth_db(cfg))
+
+
+def get_GP_of_each_attack(cfg):
+    return _cached(cfg, "gp_of_each_attack", lambda: _get_GP_of_each_attack_db(cfg))
+
+
+def get_t2malicious_node_by_attack(cfg) -> dict:
+    return _cached(cfg, "t2malicious_node_by_attack", lambda: _get_t2malicious_node_by_attack_db(cfg))
+
+
+def _get_ground_truth_db(cfg):
     cur, connect = init_database_connection(cfg)
     uuid2nids, nid2uuid = get_uuid2nids(cur)
 
@@ -45,7 +98,7 @@ def get_ground_truth(cfg):
     return set(ground_truth_nids), ground_truth_paths, uuid_to_node_id
 
 
-def get_GP_of_each_attack(cfg):
+def _get_GP_of_each_attack_db(cfg):
     cur, connect = init_database_connection(cfg)
     uuid2nids, _ = get_uuid2nids(cur)
 
@@ -129,7 +182,7 @@ def get_t2malicious_node(cfg) -> dict[list]:
     return t_to_node
 
 
-def get_t2malicious_node_by_attack(cfg) -> dict:
+def _get_t2malicious_node_by_attack_db(cfg) -> dict:
     cur, connect = init_database_connection(cfg)
     uuid2nids, nid2uuid = get_uuid2nids(cur)
 

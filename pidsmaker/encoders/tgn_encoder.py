@@ -6,6 +6,12 @@ from pidsmaker.encoders import GRU
 
 class TGNEncoder(nn.Module):
     # Code adapted from https://github.com/pyg-team/pytorch_geometric/blob/master/examples/tgn.py
+
+    # Set to True by pidsmaker.kde_patch: the edge-feature time slot of edges that have a
+    # precomputed vector (TDF / KDE / temporal) is filled by time_encoder.kde_encoder.
+    # TGN memory keeps calling time_encoder(t) and always gets the standard encoding.
+    _kde_edge_encoding = False
+
     def __init__(
         self,
         encoder,
@@ -86,7 +92,17 @@ class TGNEncoder(nn.Module):
                 last_update = self.memory.get_last_update(n_id)
             curr_t = batch.t_tgn
             rel_t = last_update[edge_index[0]] - curr_t
-            rel_t_enc = self.time_encoder(rel_t.to(h.dtype))
+            kde_encoder = getattr(self.time_encoder, "kde_encoder", None)
+            if self._kde_edge_encoding and kde_encoder is not None:
+                # Global node ids of each TGN edge (edge_index holds local indices into n_id)
+                rel_t_enc = kde_encoder(
+                    n_id[edge_index[0]],
+                    n_id[edge_index[1]],
+                    rel_t.to(h.dtype),
+                    getattr(batch, "edge_type_tgn", None),
+                )
+            else:
+                rel_t_enc = self.time_encoder(rel_t.to(h.dtype))
             edge_feats.append(rel_t_enc)
         edge_feats = torch.cat(edge_feats, dim=-1) if len(edge_feats) > 0 else None
 

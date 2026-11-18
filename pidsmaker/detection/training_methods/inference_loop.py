@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 from sklearn.neighbors import NearestNeighbors
 
+from pidsmaker.utils import run_timing
 from pidsmaker.utils.utils import (
     calculate_average_from_file,
     get_device,
@@ -317,7 +318,14 @@ def main(cfg, model, val_data, test_data, epoch, split, logging=True):
             # Check if kde_params has actual values (not just None placeholders)
             kde_params_kde_vectors_dir = getattr(cfg.kde_params, 'kde_vectors_dir', None) if hasattr(cfg, 'kde_params') else None
             
-            if kde_params_kde_vectors_dir:
+            _taint_override = os.environ.get("PIDS_TAINT_VECTORS_DIR")
+            if _taint_override:
+                # Same reference key set for every config (BASE, RED, TDF, hist/q), so the
+                # tainted-batch timings compare the same batches
+                kde_vectors_dir = _taint_override
+                min_occurrences = 10
+                config_type = "override"
+            elif kde_params_kde_vectors_dir:
                 # KDE config with kde_vectors_dir set
                 kde_vectors_dir = kde_params_kde_vectors_dir
                 config_type = "KDE"
@@ -371,6 +379,11 @@ def main(cfg, model, val_data, test_data, epoch, split, logging=True):
 
     for dataset, split_name in splits:
         desc = "Validation" if split_name == "val" else "Testing"
+
+        run_timing.set_phase(split_name)
+        if run_timing.enabled():
+            run_timing._sync_cuda()
+        _t_split, _c_split, _n_split0 = time.perf_counter(), time.process_time(), len(tpb)
 
         tracemalloc.start()
 
@@ -458,6 +471,17 @@ def main(cfg, model, val_data, test_data, epoch, split, logging=True):
             peak_inference_gpu_mem = max(peak_inference_gpu_mem, peak_inference_gpu_memory)
             torch.cuda.reset_peak_memory_stats(device=device)
 
+        if run_timing.enabled():
+            run_timing._sync_cuda()
+            _tpb = tpb[_n_split0:]
+            run_timing.epoch_value("inference", epoch, f"{split_name}_s", round(time.perf_counter() - _t_split, 4))
+            run_timing.epoch_value("inference", epoch, f"{split_name}_cpu_s", round(time.process_time() - _c_split, 4))
+            run_timing.epoch_value("inference", epoch, f"{split_name}_batches", len(_tpb))
+            run_timing.epoch_value("inference", epoch, f"{split_name}_ms_per_batch",
+                                   round(1000.0 * float(np.mean(_tpb)), 4) if _tpb else None)
+            if use_cuda:
+                run_timing.epoch_value("inference", epoch, f"{split_name}_peak_gpu_gb", round(peak_inference_gpu_memory, 4))
+
         mean_loss = np.mean(all_losses)
         split2loss[split_name] = mean_loss
 
@@ -503,6 +527,12 @@ def main(cfg, model, val_data, test_data, epoch, split, logging=True):
             log(f"Inference tainted batches report saved to {tainted_file}")
         except Exception as e:
             log(f"Failed to save inference batch timing results: {e}")
+        if run_timing.enabled():
+            run_timing.epoch_value("inference", epoch, "batch_timing", {
+                sp: run_timing.batch_summary(r for r in batch_tracker.results if r.split == sp)
+                for sp in ("val", "test")
+            })
+    run_timing.set_phase("train")
 
     del model
 

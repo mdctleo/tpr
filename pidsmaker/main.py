@@ -55,6 +55,7 @@ from pidsmaker.tasks import (
     transformation,
     triage,
 )
+from pidsmaker.utils import run_timing
 from pidsmaker.utils.utils import log, remove_underscore_keys, set_seed
 
 
@@ -145,6 +146,7 @@ def main(cfg, project=None, exp=None, sweep_id=None, **kwargs):
             dict: Contains 'time' (execution time) and 'return' (task result)
         """
         start = time.time()
+        cpu_start = time.process_time()
         return_value = None
 
         # We add the iteration index to subtask to have a unique folder per iteration
@@ -168,6 +170,17 @@ def main(cfg, project=None, exp=None, sweep_id=None, **kwargs):
         if should_restart[task]:
             return_value = module.main(cfg)
             set_task_to_done(task_path)
+
+        if run_timing.enabled():
+            run_timing._sync_cuda()
+            run_timing.set_value("stages", task, {
+                "executed": bool(should_restart[task]),
+                "wall_s": round(time.time() - start, 3),
+                "cpu_s": round(time.process_time() - cpu_start, 3),
+                "maxrss_mb": run_timing.maxrss_mb(),
+                "task_path": task_path,
+            })
+            run_timing.flush()
 
         return {"time": time.time() - start, "return": return_value}
 
@@ -353,12 +366,34 @@ if __name__ == "__main__":
 
     cfg = get_yml_cfg(args)
     wandb.config.update(clean_cfg_for_log(cfg))
-    
+
+    use_kde_patch = (KDE_PATCH_AVAILABLE and hasattr(cfg, 'kde_params')
+                     and bool(getattr(cfg.kde_params, 'use_precomputed', False)))
+    if run_timing.enabled():
+        run_timing.set_value("context", "model", args.model)
+        run_timing.set_value("context", "dataset", args.dataset)
+        run_timing.set_value("context", "artifact_dir", os.path.abspath(cfg._artifact_dir))
+        run_timing.set_value("context", "kde_patch", use_kde_patch)
+        if use_kde_patch:
+            run_timing.set_value("context", "kde_params", {
+                k: getattr(cfg.kde_params, k, None)
+                for k in ("kde_vectors_dir", "rkhs_dim", "normalize", "min_occurrences", "use_timestamp_diffs")
+            })
+        run_timing.flush()
+
     # Apply KDE patches if config has kde_params (covers kde_ts, kde_diff, and red configs)
-    if KDE_PATCH_AVAILABLE and hasattr(cfg, 'kde_params') and getattr(cfg.kde_params, 'use_precomputed', False):
+    if use_kde_patch:
         patch_for_kde_time_encoding(cfg)
 
-    main(cfg, project=args.project, exp=exp_name, sweep_id=args.sweep_id)
+    try:
+        _t_main = time.time()
+        main(cfg, project=args.project, exp=exp_name, sweep_id=args.sweep_id)
+        run_timing.set_value("context", "pipeline_wall_s", round(time.time() - _t_main, 3))
+        run_timing.flush(status="ok")
+    except BaseException as _e:
+        run_timing.set_value("context", "error", repr(_e))
+        run_timing.flush(status="failed")
+        raise
 
     wandb.finish()
 

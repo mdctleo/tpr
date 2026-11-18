@@ -1457,6 +1457,10 @@ def main():
     )
     parser.add_argument("--feat_hash", type=str, default=None)
     parser.add_argument(
+        "--rkhs_dim", type=int, default=None,
+        help="Override kde_params.rkhs_dim (number of grid points / vector size).",
+    )
+    parser.add_argument(
         "--n_workers", type=int, default=1,
         help="IO threads for file loading",
     )
@@ -1473,6 +1477,9 @@ def main():
     cfg_dict = load_config(args.model)
     cfg = SimpleConfig(cfg_dict, args.dataset)
     kde_params = cfg_dict.get("kde_params", {})
+    if args.rkhs_dim is not None:
+        kde_params = dict(kde_params)
+        kde_params["rkhs_dim"] = args.rkhs_dim
 
     use_diffs = args.use_timestamp_diffs or kde_params.get("use_timestamp_diffs", False)
     use_summary_stats = args.use_summary_stats or kde_params.get("use_summary_stats", False)

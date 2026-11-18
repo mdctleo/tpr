@@ -1183,7 +1183,10 @@ def compute_tw_labels(cfg):
     else:
         total_labels = len(t_to_node)
     log(f"Found {num_found_event_labels}/{total_labels} edge labels.")
-    torch.save(tw_to_malicious_nodes, out_file)
+    # Atomic write: the construction dir can be shared (symlinked) by concurrent runs
+    _tmp_out = f"{out_file}.tmp{os.getpid()}"
+    torch.save(tw_to_malicious_nodes, _tmp_out)
+    os.replace(_tmp_out, out_file)
 
     # Used to retrieve node ID from node raw UUID
     # node_labels_path = os.path.join(cfg._ground_truth_dir, cfg.dataset.ground_truth_events_relative_path)

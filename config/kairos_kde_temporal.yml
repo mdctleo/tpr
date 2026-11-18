@@ -1,0 +1,20 @@
+# KAIROS + precomputed per-edge temporal vectors (direct histogram / quantiles of scaled gaps).
+# Identical to kairos_kde_diff except it is meant to be parameterised from the CLI:
+#   --kde_params.kde_vectors_dir=kde_vectors_temporal_q6 --kde_params.rkhs_dim=6
+# The pipeline (RKHSVectorLoader -> PrecomputedKDETimeEncoder -> kde_patch) is unchanged.
+# Vectors are produced by compute_temporal_features.py (same file schema as kde_computation.py).
+
+_include_yml: kairos
+
+kde_params:
+  rkhs_dim: 20                              # override per variant (hist20=20, q6=6, q10=10, q20=20)
+  min_occurrences: 10
+  bandwidth: 'scott'
+  n_quadrature_points: 10
+  time_dim: 50
+  kde_vectors_dir: kde_vectors_temporal_hist20   # override per variant
+  use_precomputed: true
+  use_timestamp_diffs: true
+
+training:
+  enable_batch_timing: true

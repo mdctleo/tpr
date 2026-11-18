@@ -146,9 +146,9 @@ def load_kde_eligible_edges(kde_vectors_dir: str, dataset_name: str, device: Opt
     vectors_file = os.path.join(kde_vectors_dir, f"{dataset_name}_kde_vectors.pt")
     if os.path.exists(vectors_file):
         log(f"Loading KDE-eligible edges from {vectors_file} (device: {device})")
-        data = torch.load(vectors_file, map_location=device)
-        edge_vectors = data.get('edge_vectors', {})
-        kde_edges = set(edge_vectors.keys())
+        data = torch.load(vectors_file, map_location="cpu")
+        from pidsmaker.utils.tdf import feature_keys_and_counts  # TDF component or legacy vector file
+        kde_edges, _ = feature_keys_and_counts(data)
         log(f"Loaded {len(kde_edges)} KDE-eligible edges")
         return kde_edges
     
@@ -352,6 +352,12 @@ def reduce_split(
     return avg_stats
 
 
+def _output_base(args):
+    if args.output_root:
+        return os.path.abspath(args.output_root)
+    return args.artifacts_dir.rstrip('/') + f"{args.output_suffix}"
+
+
 def main():
     parser = argparse.ArgumentParser(description="Reduce graphs by collapsing KDE-eligible edges")
     parser.add_argument('dataset', type=str, help='Dataset name (e.g., CLEARSCOPE_E3)')
@@ -359,6 +365,8 @@ def main():
                         help='Base artifacts directory')
     parser.add_argument('--kde_vectors_dir', type=str, default='kde_vectors',
                         help='Directory containing KDE vectors from kde_computation.py')
+    parser.add_argument('--output_root', type=str, default=None,
+                        help='Explicit output artifacts root (overrides <artifacts_dir><output_suffix>)')
     parser.add_argument('--output_suffix', type=str, default='_reduced',
                         help='Suffix for output directory name')
     parser.add_argument('--splits', type=str, nargs='+', default=['train', 'val'],
@@ -447,8 +455,9 @@ def main():
     
         # Setup output directory (parallel to the original, with suffix)
         # e.g., artifacts/feat_inference_reduced/DATASET/feat_inference/HASH/edge_embeds/
-        output_base = args.artifacts_dir.rstrip('/') + f"{args.output_suffix}"
-        output_dir = edge_embeds_dir.replace(args.artifacts_dir, output_base)
+        output_base = _output_base(args)
+        output_dir = os.path.join(output_base, os.path.relpath(edge_embeds_dir, args.artifacts_dir))
+        t_reduce = time.time()
     
         log(f"Output directory: {output_dir}")
         os.makedirs(output_dir, exist_ok=True)
@@ -488,6 +497,7 @@ def main():
             'input_dir': edge_embeds_dir,
             'output_dir': output_dir,
             'splits': all_stats,
+            'reduction_seconds': round(time.time() - t_reduce, 3),
         }
     
         with open(summary_file, 'w') as f:
@@ -513,7 +523,7 @@ def main():
         log("Non-KDE edges are preserved as-is to maintain their individual timestamps.")
 
         # Write done.txt marker so the pipeline recognizes this stage as complete
-        done_file = os.path.join(os.path.dirname(edge_embeds_dir.replace(args.artifacts_dir, output_base)), "done.txt")
+        done_file = os.path.join(os.path.dirname(output_dir), "done.txt")
         os.makedirs(os.path.dirname(done_file), exist_ok=True)
         with open(done_file, 'w') as f:
             f.write(f"Reduced from {args.artifacts_dir} with KDE vectors from {args.kde_vectors_dir}\n")
@@ -521,13 +531,13 @@ def main():
 
     # Symlink prior pipeline stages from source artifacts_dir into the reduced output dir
     if args.symlink_stages:
-        output_base = args.artifacts_dir.rstrip('/') + f"{args.output_suffix}"
+        output_base = _output_base(args)
         stages_to_link = ['construction', 'transformation', 'featurization']
         log(f"\n{'='*70}")
         log("Symlinking prior pipeline stages into reduced output dir")
         log(f"{'='*70}")
         for stage in stages_to_link:
-            src = os.path.abspath(os.path.join(args.artifacts_dir, stage))
+            src = os.path.realpath(os.path.join(args.artifacts_dir, stage))
             dst = os.path.join(output_base, stage)
             if os.path.exists(dst) or os.path.islink(dst):
                 log(f"  {stage}: already exists at {dst}, skipping")

@@ -1643,6 +1643,7 @@ TASK_ARGS = {
         "use_precomputed": Arg(bool, desc="Use offline precomputed RKHS vectors (via kde_computation.py)."),
         "use_timestamp_diffs": Arg(bool, desc="Compute KDE on timestamp differences (inter-arrival times) instead of raw timestamps."),
         "use_summary_stats": Arg(bool, desc="Use simple (first_ts, last_ts, count) summary vectors instead of KDE/DPGMM. Applied to ALL edges (no min_occurrences filter)."),
+        "normalize": Arg(str, desc="How loaded vectors enter the model: 'zscore' (per-dimension z-score across edges; default when unset) or 'none' (vectors as built, e.g. the l1-normalised TDF vector of Eq. 20)."),
         # BayesianGaussianMixtureGPU parameters (used by kde_computation.py offline pipeline)
         "n_components": Arg(int, desc="DP truncation level K (stick-breaking)."),
         "gamma": Arg(float, desc="DP concentration parameter."),

@@ -1,0 +1,122 @@
+# KAIROS / ORTHRUS TDF experiments on CLEARSCOPE_E3
+
+PIDS counterpart of the EULER + CIC-IDS 2017 TDF, temporal-feature and CPR experiments
+(GIDSREP/2-DETECTION_ASSESSMENT/RQ2/cic_2017/EULER, readme_tdf_components.md and
+readme_temporal_reduction.md). Plan and decisions: https://claude.ai/artifact/MTSzkizbFr1VmAeBT1vP9V
+
+## Database setup (CLEARSCOPE_E3)
+
+Postgres is needed only by `01_db_stages.sh` (ground-truth cache + the construction stage).
+Everything after it reads the ground truth from `tdf_exp/label_cache/` and runs without a database.
+
+The server runs from Apptainer with one shared data directory,
+`/scratch/asawan15/PIDSMaker/scripts/apptainer/postgres_data` (the `clearscope_e3` database,
+4.8 GB loaded, is already in it). Only one server may use that directory at a time, so do not run
+anything else that calls `make up` while step 1 runs.
+
+**1. Check whether the database is already there** (run in an interactive job or a login shell
+on a compute node; the commands below are what `make up` / `make down` do):
+
+```bash
+module load mamba && source activate pids
+cd /scratch/asawan15/PIDSMaker/scripts/apptainer
+make up                       # starts instance "postgres_instance" on localhost:5432
+apptainer exec instance://postgres_instance psql -U postgres -h localhost -lqt | cut -d'|' -f1 | grep -w clearscope_e3
+apptainer exec instance://postgres_instance psql -U postgres -h localhost -d clearscope_e3 \
+    -c "select count(*) from event_table;"
+make down
+```
+
+If `clearscope_e3` is listed and `event_table` is not empty, skip to **Submit**.
+Note: `postgres-start.sh` kills every process on the node whose command line matches
+`apptainer.*postgres`; run `make up` from a script or an interactive shell, not from a one-line
+`bash -c "... apptainer ... postgres ..."` wrapper, which it would kill.
+
+**2. Otherwise restore PIDSMaker's pre-processed dump** (PIDSMaker docs: `docs/docs/ten-minute-install.md`):
+
+```bash
+cd /scratch/asawan15/PIDSMaker/data          # bound to /data inside the Postgres container
+# Archive with the CLEARSCOPE_E3 / CADETS_E3 / THEIA_E3 / OpTC dumps, from the PIDSMaker Google
+# Drive folder https://drive.google.com/drive/folders/1hqfz8__zVqb3QzBuOI2SxrW4lLIdYqFr.
+# ACCESS_TOKEN: OAuth 2.0 Playground, scope https://www.googleapis.com/auth/drive.readonly.
+# Repeat the curl command until the download is complete (-C - resumes).
+curl -H "Authorization: Bearer ACCESS_TOKEN" -C - \
+    "https://www.googleapis.com/drive/v3/files/1i7CkK20p21aBp3HGw46o-Uy31JpPC_Yx?alt=media" \
+    -o optc_and_cadets_theia_clearscope_e3.tar
+tar -xvf optc_and_cadets_theia_clearscope_e3.tar   # gives clearscope_e3.dump (0.6 GB) among others
+# keep only the dumps you want restored here: load_dumps.sh restores every /data/*.dump
+# (it skips databases that already have tables)
+
+cd /scratch/asawan15/PIDSMaker/scripts/apptainer
+make full-setup        # = make up + load_dumps.sh: creates database clearscope_e3 and pg_restores it
+make down
+```
+
+The database name comes from the dump file name and must be `clearscope_e3`
+(`DATASET_DEFAULT_CONFIG["CLEARSCOPE_E3"]["database"]` in `pidsmaker/config/config.py`).
+Then repeat the check in step 1.
+
+**3. From the raw DARPA files instead** (several hours): the raw CLEARSCOPE E3 archives are in
+`/scratch/asawan15/PIDSMaker/data/` (`ta1-clearscope-e3-official-{1,2}.{bin,json}-*.tar.gz`). Follow
+`docs/docs/create-db-from-scratch.md`: uncompress with
+`dataset_preprocessing/darpa_tc/scripts/uncompress_darpa_files.sh /data/`, then with the server up run
+`python dataset_preprocessing/darpa_tc/create_database_e3.py orthrus CLEARSCOPE_E3 --database_host localhost`.
+
+**4. Ground-truth cache.** Step 1 of the jobs (`01_db_stages.sh`) fills `tdf_exp/label_cache/` from the
+database; it is already primed (18 Nov 2026: 41 ground-truth nodes, 1 attack, 20,494 labelled
+timestamps, 369,101 node paths). To refill it by hand, with the server up:
+
+```bash
+cd /scratch/asawan15/PIDSMaker
+PIDS_LABEL_CACHE_DIR=tdf_exp/label_cache python scripts/prime_label_cache.py kairos CLEARSCOPE_E3 \
+    --training.encoder.dropout=0.3 --training.lr=0.0001 --training.num_epochs=12 \
+    --featurization.emb_dim=128 --construction.time_window_size=1 \
+    --training.node_hid_dim=256 --training.node_out_dim=256 \
+    --artifact_dir ./artifacts_clearscope_temporal/ --database_host localhost
+```
+
+## Submit (each step waits for the previous one)
+
+```bash
+cd /scratch/asawan15/myjobs/projects/default/pids_tdf_clearscope
+J1=$(sbatch --parsable 01_db_stages.sh)                                  # Postgres: label cache + 3 constructions
+J2=$(sbatch --parsable --dependency=afterok:$J1 --array=0-4 02_prep.sh)  # ORTHRUS base prep, 4 CPR roots
+J3=$(sbatch --parsable --dependency=afterok:$J2 --array=0-1 03_features.sh)  # TDF/hist/q/RED, reduced graphs, checks
+J0=$(sbatch --parsable --dependency=afterok:$J3 --export=ALL,SMOKE=1 --array=0,12,160,175 04_runs.sh)  # 1-epoch smoke
+# after the smoke runs end with run.json status "ok" (tdf_exp/smoke/...):
+J4=$(sbatch --parsable --array=0-349%40 04_runs.sh)                       # 350 runs, <= 40 at a time
+sbatch --dependency=afterany:$J4 05_summarize.sh                          # tables in tdf_exp/summary/
+```
+
+Re-submitting any step is safe: finished pieces are skipped (done markers, existing feature
+files, run.json with status "ok"). Only `01_db_stages.sh` starts Postgres; every later step
+reads the ground truth from `tdf_exp/label_cache`, so the array jobs can run concurrently.
+
+## Runs (35 configs x 5 seeds x 2 detectors = 350, array index -> run in common.sh)
+
+| Family | Configs | Graph (train/val) | Test graph | Feature in the time slot |
+|---|---|---|---|---|
+| main | base | unreduced, fused | unreduced | cos(Linear(dt)) |
+| main | red | every repeated key collapsed per window | unreduced | (first, last, count) in [0,1], all keys |
+| main | tdf_b{5,10,100}_d{20,40,60,80,100,200,500,1000} | >=10-event keys collapsed per window | unreduced | TDF Eq. 20 vector, rebuilt at d |
+| temporal | hist{5,10,100}, q{5,10,100} | as TDF | unreduced | EULER shared-range histogram / quantiles |
+| CPR | gr_base | unfused + CPR | unfused + CPR | cos(Linear(dt)) |
+| CPR | gr_tdf_all | unfused + CPR | unfused + CPR | TDF b=100 d=100 fit on the CPR train+val stream |
+| CPR | gr_tdf_trainval | unfused + CPR | unfused, raw | same TDF; looked up on test too |
+
+Commands are the paper's (`kairos` / `kairos_kde_diff`: hid/out 256; `orthrus_non_snooped_edge_ts` /
+`orthrus_kde_diff`: hid/out 64; dropout 0.3, lr 1e-4, 12 epochs, emb 128, 1-minute windows),
+plus `--kde_params.kde_vectors_dir / rkhs_dim / normalize=none` and `--force_restart=batching`.
+Node featurization is frozen per family (shared prep root); the training seed is `PIDS_TRAIN_SEED`.
+
+## Outputs (all under /scratch/asawan15/PIDSMaker/tdf_exp)
+
+- `features/<det>/<name>/CLEARSCOPE_E3_kde_vectors.pt` (+ `_tdf_stats.json` with fit time, storage)
+- `prep/<det>_{reduced,reduced_all,unfused,cpr_all,cpr_trainval}`, `prep/orthrus_base`
+- `runs/<det>/<cfg>/seed<k>/run.json`: status, every stage's wall/CPU time, data load, model build,
+  feature read / rebuild / lookup, per-epoch train and val/test inference, ms per batch (all and
+  tainted = batches with TDF-keyed edges, same key set for every config), evaluation per epoch with
+  all metrics, peak GPU memory, max RSS; `run.log` is the PIDSMaker log
+- `summary/`: runs.csv, configs.csv, significance.csv, stage_table_<det>.csv, stage1_<det>.json
+
+About 425 MB per run (edge losses + evaluation), ~150 GB for all 350.

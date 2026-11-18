@@ -437,6 +437,18 @@ def get_node_to_path_and_type(cfg):
     out_path = cfg.construction._node_id_to_path
     out_file = os.path.join(out_path, "node_to_paths.pkl")
 
+    # Optional dataset-level cache (PIDS_LABEL_CACHE_DIR): the table only depends on the
+    # database's node tables, so new construction roots (unfused / CPR) can reuse it without
+    # a live database.
+    cache_root = os.environ.get("PIDS_LABEL_CACHE_DIR")
+    cache_file = (os.path.join(cache_root, cfg.dataset.name, "node_to_paths.pkl")
+                  if cache_root else None)
+    if not os.path.exists(out_file) and cache_file and os.path.exists(cache_file):
+        os.makedirs(out_path, exist_ok=True)
+        tmp = f"{out_file}.tmp{os.getpid()}"
+        shutil.copy2(cache_file, tmp)
+        os.replace(tmp, out_file)
+
     if not os.path.exists(out_file):
         os.makedirs(out_path, exist_ok=True)
         cur, connect = init_database_connection(cfg)
@@ -464,8 +476,14 @@ def get_node_to_path_and_type(cfg):
                     index_id, path, cmd = row
                     node_to_path_type[index_id] = {"path": str(path), "type": node_type, "cmd": cmd}
 
-        torch.save(node_to_path_type, out_file)
+        tmp = f"{out_file}.tmp{os.getpid()}"
+        torch.save(node_to_path_type, tmp)
+        os.replace(tmp, out_file)
         connect.close()
+        if cache_file and not os.path.exists(cache_file):
+            os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+            shutil.copy2(out_file, f"{cache_file}.tmp{os.getpid()}")
+            os.replace(f"{cache_file}.tmp{os.getpid()}", cache_file)
 
     else:
         node_to_path_type = torch.load(out_file)
@@ -698,7 +716,9 @@ def log_dataset_stats(datasets):
 
 def set_seed(cfg):
     if cfg.training.use_seed:
-        seed = 0
+        # PIDS_TRAIN_SEED lets repeated runs of one config use different seeds without adding a
+        # config key (a new training key would change every stage hash and orphan old artifacts).
+        seed = int(os.environ.get("PIDS_TRAIN_SEED", "0") or 0)
         random.seed(seed)
         np.random.seed(seed)
 

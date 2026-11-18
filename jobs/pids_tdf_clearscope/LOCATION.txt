@@ -1,0 +1,2 @@
+# Versioned copy of /scratch/asawan15/myjobs/projects/default/pids_tdf_clearscope
+# (submit from that directory: the scripts source its common.sh and write logs/ there).
