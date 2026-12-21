@@ -8,10 +8,12 @@ Per run (runs.csv)
     evaluated epoch. Metrics at both: tp fp fn tn accuracy precision recall fscore fpr auc ap
     adp_score attacks_detected.
   * node delta (Table VII): nodes whose y_hat differs from the same-seed reference run at the
-    best epochs; reference = base for main/temporal configs, gr_base for the CPR family
-    (plus node_delta_vs_base for the CPR family). Nodes missing from one run count as not flagged.
-  * CPR family "original node set" view (*_orig): metrics recomputed over the node set of the
-    same-seed base run, with nodes removed by CPR counted as not flagged (as EULER's *_orig).
+    best epochs; reference = base for main/temporal configs, gr_base for the CPR family and
+    nm_base for the NodeMerge family (plus node_delta_vs_base for both reduction families).
+    Nodes missing from one run count as not flagged.
+  * reduction families' "original node set" view (*_orig): metrics recomputed over the node set
+    of the same-seed base run, with nodes removed by the reduction counted as not flagged (as
+    EULER's *_orig).
   * timings from run.json: every pipeline stage (wall / CPU), data load, model build,
     feature read / Eq. 17-20 rebuild / lookup, train loop and per-epoch train, inference per
     split, ms per batch, tainted-batch (edges with a TDF) train and test ms, evaluation,
@@ -19,7 +21,8 @@ Per run (runs.csv)
     reduction time from the reduction summaries.
 Per config (configs.csv): mean and std over seeds, number of finished runs.
 significance.csv: two-sided Mann-Whitney U per detector and metric, every config vs base, red,
-  hist100 and q100 (CPR family vs gr_base), Holm-corrected within each (detector, metric, reference).
+  hist100 and q100 (CPR family vs gr_base, NodeMerge family vs nm_base), Holm-corrected within
+  each (detector, metric, reference).
 stage_table_<det>.csv: stage x config (mean +- std), as EULER's summary/stage_table.csv.
 
     python summarize_pids_tdf.py [--exp tdf_exp] [--out tdf_exp/summary]
@@ -43,9 +46,18 @@ TEST_METRICS = ["fpr", "precision", "fscore", "auc", "ap", "tp", "fp", "node_del
 def family(cfg):
     if cfg.startswith("gr_"):
         return "graph_reduction"
+    if cfg.startswith("nm_"):
+        return "graph_reduction_nm"
     if cfg.startswith("hist") or re.match(r"^q\d+$", cfg):
         return "temporal"
     return "main"
+
+
+# reference config of each family (the unreduced base for main/temporal)
+FAMILY_REF = {"graph_reduction": "gr_base", "graph_reduction_nm": "nm_base"}
+REDUCTION_FAMILIES = set(FAMILY_REF)
+# TDF file whose fit time the stage table reports for a *_tdf_* config of a reduction family
+FAMILY_TDF_FEATURE = {"gr_": "gr_tdf_pre_b100", "nm_": "nm_tdf_pre_b100"}
 
 
 def epoch_metrics(ep):
@@ -80,7 +92,8 @@ def node_delta(a, b):
 
 
 def orig_view(preds, universe):
-    """Confusion counts over the reference node set; nodes missing from preds = not flagged."""
+    """Confusion counts over the reference node set; nodes missing from preds (removed by the
+    reduction) = not flagged."""
     if preds is None or universe is None:
         return {}
     tp = fp = fn = tn = 0
@@ -178,8 +191,9 @@ def stage1_info(exp, det):
                 out[key] = {"seconds": s["reduction_seconds"],
                             "edges_in": sum(v.get("total_original_edges", 0) for v in s["splits"].values()),
                             "edges_out": sum(v.get("total_reduced_edges", 0) for v in s["splits"].values())}
-            else:  # CPR
-                out[key] = {"seconds": sum(v.get("seconds", 0) for v in s["splits"].values()),
+            else:  # CPR / NodeMerge (reduce_graphs_faust.py; NodeMerge adds its learning pass)
+                out[key] = {"seconds": sum(v.get("seconds", 0) for v in s["splits"].values())
+                            + (s.get("nodemerge") or {}).get("learning_seconds", 0),
                             "edges_in": sum(v.get("edges_in", 0) for v in s["splits"].values()),
                             "edges_out": sum(v.get("edges_kept", 0) for v in s["splits"].values()),
                             "per_split": {k: {kk: v.get(kk) for kk in ("edges_in", "edges_kept", "reduction_pct",
@@ -234,10 +248,10 @@ def main():
     nd, ndb, origs = [], [], []
     for _, r in df.iterrows():
         key = (r.detector, r.config, r.seed)
-        ref_cfg = "gr_base" if r.family == "graph_reduction" else "base"
+        ref_cfg = FAMILY_REF.get(r.family, "base")
         nd.append(node_delta(preds.get(key), preds.get((r.detector, ref_cfg, r.seed)))
                   if r.config != ref_cfg else 0)
-        if r.family == "graph_reduction":
+        if r.family in REDUCTION_FAMILIES:
             base = preds.get((r.detector, "base", r.seed))
             ndb.append(node_delta(preds.get(key), base))
             origs.append(orig_view(preds.get(key), base))
@@ -264,12 +278,14 @@ def main():
         from scipy.stats import mannwhitneyu
         for det, dd in ok.groupby("detector"):
             for metric in TEST_METRICS:
-                for ref in ("base", "red", "hist100", "q100", "gr_base"):
+                for ref in ("base", "red", "hist100", "q100", "gr_base", "nm_base"):
                     refv = dd[dd.config == ref][metric].dropna()
                     if len(refv) < 2:
                         continue
+                    # a reduction family's configs are compared with its own base only
+                    ref_family = family(ref) if family(ref) in REDUCTION_FAMILIES else None
                     cands = [c for c in dd.config.unique() if c != ref and
-                             ((ref == "gr_base") == (family(c) == "graph_reduction"))]
+                             (family(c) if family(c) in REDUCTION_FAMILIES else None) == ref_family]
                     rows = []
                     for c in cands:
                         v = dd[dd.config == c][metric].dropna()
@@ -325,7 +341,8 @@ def main():
             for label, key in stages:
                 if key is None:
                     m = re.match(r"^(tdf_b\d+)_d\d+$", cfg)
-                    name = m.group(1) if m else ("gr_tdf_b100" if cfg.startswith("gr_tdf") else None)
+                    name = m.group(1) if m else next(
+                        (feat for pre, feat in FAMILY_TDF_FEATURE.items() if cfg.startswith(pre + "tdf")), None)
                     fs = s1.get(name or "", {}).get("fit_seconds")
                     if fs is None:
                         fs = cd["feat_meta_build_seconds"].dropna().mean() if "feat_meta_build_seconds" in cd else None

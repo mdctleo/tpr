@@ -1,14 +1,11 @@
 #!/bin/bash
-#SBATCH -p htc
-#SBATCH -N 1
-#SBATCH -c 16
-#SBATCH --mem=120G
-#SBATCH -t 04:00:00
-#SBATCH -q public
-#SBATCH -A grp_moozmen
+#SBATCH -p a100-80gb
+#SBATCH --mem=256G
+#SBATCH --gres=gpu:1
+#SBATCH --time=04:00:00
+#SBATCH --qos=normal
+#SBATCH -A antoniob
 #SBATCH -o logs/03_features.%A_%a.out
-#SBATCH -e logs/03_features.%A_%a.err
-#SBATCH --export=NONE
 
 # Step 3 of 5 (CPU, no database): stage-1 features and the reduced graphs, per detector
 # (task 0 = KAIROS, task 1 = ORTHRUS). Everything is fit on train+val only.
@@ -19,12 +16,16 @@
 #   features/<det>/red               (first, last, count) for every edge, scaled to [0,1]
 #   prep/<det>_reduced               >=10-event keys collapsed per window in train/val (TDF, hist, q)
 #   prep/<det>_reduced_all           every repeated key collapsed per window in train/val (RED)
-#   features/<det>/gr_tdf_b100       TDF fit on the CPR-reduced train+val stream (CPR family)
+#   features/<det>/gr_tdf_pre_b100   CPR family: TDF fit on the unfused train+val events before CPR,
+#                                    for the edges CPR keeps (Algorithm 1)
+#   features/<det>/nm_tdf_pre_b100   NodeMerge family: same, for the edges NodeMerge keeps (skipped
+#                                    while prep/<det>_nm_all has no feat_inference; see 03_cpr_tdf.sh)
+#   features/<det>/gr_tdf_perm_b100  gr_tdf_pre_b100 vectors permuted across its keys (gr_tdf_perm control)
 # Then verify_tdf_pids.py (parity with EULER's tdf.py, refit == stored, rebuild, loader, keys).
 # Existing outputs are kept (delete a directory to rebuild it).
-#   sbatch --dependency=afterok:<02 job> --array=0-1 03_features.sh
+#   sbatch --array=0 03_features.sh        (KAIROS)
 
-source /scratch/asawan15/myjobs/projects/default/pids_tdf_clearscope/common.sh
+source /depot/antoniob/data/lin1736/tpr/jobs/pids_tdf_clearscope/common.sh
 set -euo pipefail
 activate_env
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
@@ -63,18 +64,38 @@ reduce() {  # <vectors dir> <output root>
 reduce $(feat_dir $det tdf_b100) $(reduced_root $det)
 reduce $(feat_dir $det red) $(reduced_all_root $det)
 
-# CPR family: TDF on the CPR-reduced train+val stream (identical in the _all and _trainval roots)
+# CPR family (Algorithm 1): events from the unfused construction graphs before CPR, keys = the
+# train+val edges CPR kept (identical in the _all and _trainval roots)
 CPR=$(cpr_root $det all)
 HC=$(feat_hash $CPR)
-o=$(feat_dir $det gr_tdf_b$GR_BOUND)
-have $o || python compute_tdf_pids.py $M $DATASET --artifacts_dir $CPR --feat_hash $HC \
-    --max_components $GR_BOUND --output_dir $o --n_jobs $NJ
+o=$(feat_dir $det $GR_FEAT)
+have $o || python compute_tdf_pids.py $M $DATASET --from_construction $(unfused_root $det) \
+    --keep_keys_root $CPR --keep_keys_hash $HC --max_components $GR_BOUND --output_dir $o --n_jobs $NJ
 
 # Checks (exit 1 on failure)
 LEGACY=""
 [ "$det" = kairos ] && LEGACY="--legacy_vectors_dir kde_vectors_temporal_dpgmm"
 python verify_tdf_pids.py $M $DATASET --tdf_dir $(feat_dir $det tdf_b100) --artifacts_dir $BASE --feat_hash $H \
     --reference_vectors_dir $(feat_dir $det hist100) $LEGACY
-python verify_tdf_pids.py $M $DATASET --tdf_dir $(feat_dir $det gr_tdf_b$GR_BOUND) --artifacts_dir $CPR \
-    --feat_hash $HC --n_parity 20 --n_refit 10
+python verify_tdf_pids.py $M $DATASET --tdf_dir $(feat_dir $det $GR_FEAT) --from_construction $(unfused_root $det) \
+    --keep_keys_root $CPR --keep_keys_hash $HC --n_parity 20 --n_refit 10
+
+# Time-slot ablation control (gr_tdf_perm): the CPR family's vectors permuted across its keys
+o=$(feat_dir $det $PERM_FEAT)
+have $o || python permute_tdf_vectors.py $DATASET --tdf_dir $(feat_dir $det $GR_FEAT) --output_dir $o \
+    --rkhs_dim $GR_D --seed 0
+
+# NodeMerge family (same recipe on the NodeMerge-reduced root; feat_hash exits 1 when the root is
+# missing, so test for the stage directory first)
+NM=$(nm_root $det all)
+if [ -d "$NM/feat_inference/$DATASET/feat_inference" ]; then
+    HN=$(feat_hash $NM)
+    o=$(feat_dir $det $NM_FEAT)
+    have $o || python compute_tdf_pids.py $M $DATASET --from_construction $(unfused_root $det) \
+        --keep_keys_root $NM --keep_keys_hash $HN --max_components $GR_BOUND --output_dir $o --n_jobs $NJ
+    python verify_tdf_pids.py $M $DATASET --tdf_dir $o --from_construction $(unfused_root $det) \
+        --keep_keys_root $NM --keep_keys_hash $HN --n_parity 20 --n_refit 10
+else
+    echo "[skip] NodeMerge family: $NM has no feat_inference yet (02_prep.sh tasks 6-7)"
+fi
 echo "Finished: $(date)"

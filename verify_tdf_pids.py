@@ -5,6 +5,9 @@ Checks for the TDF component files used by KAIROS / ORTHRUS (run before any GPU 
   1. parity  : pidsmaker/utils/tdf.py == EULER's loaders/tdf.py (same components, same
                Eq. 17-20 vectors) on edges of the file
   2. refit   : refitting edges from the raw train+val gaps reproduces the stored components
+               (with --from_construction / --keep_keys_root the gaps are read the way
+               compute_tdf_pids.py read them: construction graphs before the reduction,
+               keys restricted to the edges the reduction kept)
   3. rebuild : every rebuilt row is finite, >= 0 and sums to 1, for each d in --dims
   4. loader  : RKHSVectorLoader (normalize=none) returns exactly the rebuilt vectors for
                known keys and misses for unknown keys; on a legacy vector file with
@@ -63,8 +66,12 @@ def main():
     ap.add_argument("model")
     ap.add_argument("dataset")
     ap.add_argument("--tdf_dir", required=True)
-    ap.add_argument("--artifacts_dir", required=True)
+    ap.add_argument("--artifacts_dir", default=None)
     ap.add_argument("--feat_hash", default=None)
+    ap.add_argument("--from_construction", default=None,
+                    help="root whose construction graphs hold the fitted events (as in compute_tdf_pids.py)")
+    ap.add_argument("--keep_keys_root", default=None, help="root whose feat_inference keys were kept")
+    ap.add_argument("--keep_keys_hash", default=None)
     ap.add_argument("--reference_vectors_dir", default=None)
     ap.add_argument("--legacy_vectors_dir", default=None)
     ap.add_argument("--n_parity", type=int, default=60)
@@ -87,27 +94,44 @@ def main():
     # raw gaps of the same edge set (needed by parity and refit)
     from kde_computation import SimpleConfig, extract_edge_timestamps, filter_merged_edges, load_config
     cfg = SimpleConfig(load_config(a.model), a.dataset)
-    edge_ts = extract_edge_timestamps(cfg, a.dataset, feat_hash=a.feat_hash, n_workers=4,
-                                      artifacts_dir=os.path.abspath(a.artifacts_dir))
+    if a.from_construction:
+        from compute_tdf_pids import edge_timestamps_from_construction
+        edge_ts = edge_timestamps_from_construction(os.path.abspath(a.from_construction), a.dataset, n_threads=4)
+    else:
+        assert a.artifacts_dir, "give --artifacts_dir or --from_construction"
+        edge_ts = extract_edge_timestamps(cfg, a.dataset, feat_hash=a.feat_hash, n_workers=4,
+                                          artifacts_dir=os.path.abspath(a.artifacts_dir))
     gkeys, gaps, _ = filter_merged_edges(edge_ts, int(meta["min_occurrences"]), use_timestamp_diffs=True)
+    if a.keep_keys_root:
+        kept = extract_edge_timestamps(cfg, a.dataset, feat_hash=a.keep_keys_hash, n_workers=4,
+                                       artifacts_dir=os.path.abspath(a.keep_keys_root))
+        sel = [(k, g) for k, g in zip(gkeys, gaps) if k in kept]
+        gkeys, gaps = [k for k, _ in sel], [g for _, g in sel]
+        del kept
     gap_of = dict(zip(gkeys, gaps))
     if set(gkeys) != set(keys):
         print(f"[FAIL] keys: file has {len(keys)}, raw data gives {len(gkeys)}")
         ok = False
+    else:
+        print(f"[ok] keys: {len(keys)} edges = eligible edges of the raw data"
+              + (" kept by the reduction" if a.keep_keys_root else ""))
 
-    # 1. parity with EULER's tdf.py
-    eu = euler_module()
-    sample = [keys[i] for i in rng.choice(len(keys), min(a.n_parity, len(keys)), replace=False)]
-    bad = 0
-    for k in sample:
-        g = gap_of[k]
-        c1, r1, _ = tdf.fit_tdf(g, k_bound, meta["retain"], meta["downsample"], meta["seed"], meta["max_iter"])
-        c2, r2, _ = eu.fit_tdf(g, k_bound, meta["retain"], meta["downsample"], meta["seed"], meta["max_iter"])
-        v1, v2 = tdf.tdf_vector(c1, r1, 50), eu.tdf_vector(c2, r2, 50)
-        if not (np.array_equal(c1, c2) and np.array_equal(r1, r2) and np.array_equal(v1, v2)):
-            bad += 1
-    print(f"[{'ok' if bad == 0 else 'FAIL'}] parity with EULER tdf.py: {len(sample) - bad}/{len(sample)} identical")
-    ok &= bad == 0
+    # 1. parity with EULER's tdf.py (skipped when the EULER source tree is not on this machine)
+    if not os.path.isfile(EULER_TDF):
+        print(f"[skip] parity with EULER tdf.py: {EULER_TDF} not found")
+    else:
+        eu = euler_module()
+        sample = [keys[i] for i in rng.choice(len(keys), min(a.n_parity, len(keys)), replace=False)]
+        bad = 0
+        for k in sample:
+            g = gap_of[k]
+            c1, r1, _ = tdf.fit_tdf(g, k_bound, meta["retain"], meta["downsample"], meta["seed"], meta["max_iter"])
+            c2, r2, _ = eu.fit_tdf(g, k_bound, meta["retain"], meta["downsample"], meta["seed"], meta["max_iter"])
+            v1, v2 = tdf.tdf_vector(c1, r1, 50), eu.tdf_vector(c2, r2, 50)
+            if not (np.array_equal(c1, c2) and np.array_equal(r1, r2) and np.array_equal(v1, v2)):
+                bad += 1
+        print(f"[{'ok' if bad == 0 else 'FAIL'}] parity with EULER tdf.py: {len(sample) - bad}/{len(sample)} identical")
+        ok &= bad == 0
 
     # 2. refit == stored
     sample = [keys[i] for i in rng.choice(len(keys), min(a.n_refit, len(keys)), replace=False)]
@@ -144,7 +168,9 @@ def main():
     print(f"[{'ok' if good else 'FAIL'}] loader (normalize=none, d={d}): {len(q)} hits exact, {len(miss)} misses")
     ok &= good
 
-    if a.legacy_vectors_dir:
+    if a.legacy_vectors_dir and not os.path.isfile(tdf.feature_file_path(a.legacy_vectors_dir, a.dataset)):
+        print(f"[skip] legacy file + zscore: {tdf.feature_file_path(a.legacy_vectors_dir, a.dataset)} not found")
+    elif a.legacy_vectors_dir:
         lraw = torch.load(tdf.feature_file_path(a.legacy_vectors_dir, a.dataset), map_location="cpu")
         lkeys = list(lraw["edge_vectors"].keys())
         lq = [lkeys[i] for i in rng.choice(len(lkeys), min(500, len(lkeys)), replace=False)]

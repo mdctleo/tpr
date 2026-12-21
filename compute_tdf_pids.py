@@ -62,6 +62,37 @@ from pidsmaker.utils import tdf  # noqa: E402
 logger = logging.getLogger("compute_tdf_pids")
 
 
+def edge_timestamps_from_construction(root, dataset, splits=("train", "val"), n_threads=4):
+    """{(src, dst, edge_type): [t, ...]} read from the construction-stage window graphs of `root`
+    (nx/graph_<day>/<window>), i.e. before any later reduction. Keys and timestamps are the ones
+    feat_inference writes (src=u, dst=v, edge_type = one-hot index of the label, t = time)."""
+    import glob
+    from concurrent.futures import ThreadPoolExecutor
+
+    from pidsmaker.config.config import DATASET_DEFAULT_CONFIG
+    from pidsmaker.utils.dataset_utils import rel2id_darpa_tc
+
+    hashes = [d for d in glob.glob(os.path.join(root, "construction", dataset, "construction", "*"))
+              if os.path.isdir(d)]
+    if len(hashes) != 1:
+        raise SystemExit(f"{root}: expected one construction hash dir, found {len(hashes)}")
+    days = [d for s in splits for d in DATASET_DEFAULT_CONFIG[dataset][f"{s}_files"]]
+    files = sorted(f for d in days for f in glob.glob(os.path.join(hashes[0], "nx", d, "*")))
+
+    def one(path):
+        g = torch.load(path, weights_only=False)
+        return [(int(u), int(v), rel2id_darpa_tc[a["label"]] - 1, int(a["time"]))
+                for u, v, a in g.edges(data=True)]
+
+    edge_ts = {}
+    with ThreadPoolExecutor(n_threads) as ex:
+        for rows in ex.map(one, files):
+            for u, v, e, t in rows:
+                edge_ts.setdefault((u, v, e), []).append(t)
+    logger.info(f"{len(files)} construction windows ({', '.join(days)}) from {hashes[0]}")
+    return edge_ts
+
+
 def _fit_one(i, diffs, k, retain, downsample, seed, max_iter):
     """One edge's fit in a worker process (one BLAS thread per worker)."""
     warnings.filterwarnings("ignore")
@@ -80,8 +111,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", help="config name, used for dataset settings only (e.g. kairos_kde_diff)")
     ap.add_argument("dataset", help="e.g. CLEARSCOPE_E3")
-    ap.add_argument("--artifacts_dir", required=True, help="artifact root holding feat_inference/")
+    ap.add_argument("--artifacts_dir", default=None, help="artifact root holding feat_inference/")
     ap.add_argument("--feat_hash", default=None, help="feat_inference hash (default: the latest one)")
+    ap.add_argument("--from_construction", default=None,
+                    help="read train+val events from this root's construction graphs instead of feat_inference "
+                         "(the unfused graph BEFORE CPR, for the paper's Algorithm 1)")
+    ap.add_argument("--keep_keys_root", default=None,
+                    help="keep only edges present in this root's train+val feat_inference (the edges the "
+                         "reduction kept, Algorithm 1)")
+    ap.add_argument("--keep_keys_hash", default=None, help="feat_inference hash of --keep_keys_root")
     ap.add_argument("--output_dir", required=True)
     ap.add_argument("--max_components", type=int, default=100, help="DPGMM upper bound k")
     ap.add_argument("--retain", type=float, default=tdf.DEFAULT_RETAIN)
@@ -100,10 +138,28 @@ def main():
 
     cfg = SimpleConfig(load_config(a.model), a.dataset)
     t0 = time.time()
-    edge_ts = extract_edge_timestamps(cfg, a.dataset, feat_hash=a.feat_hash, n_workers=a.io_workers,
-                                      artifacts_dir=os.path.abspath(a.artifacts_dir))
+    if a.from_construction:
+        edge_ts = edge_timestamps_from_construction(os.path.abspath(a.from_construction), a.dataset,
+                                                    n_threads=a.io_workers)
+    else:
+        if not a.artifacts_dir:
+            raise SystemExit("give --artifacts_dir or --from_construction")
+        edge_ts = extract_edge_timestamps(cfg, a.dataset, feat_hash=a.feat_hash, n_workers=a.io_workers,
+                                          artifacts_dir=os.path.abspath(a.artifacts_dir))
     load_seconds = time.time() - t0
     keys, gaps, counts_all = filter_merged_edges(edge_ts, a.min_occurrences, use_timestamp_diffs=True)
+    post_counts = None
+    if a.keep_keys_root:
+        # Algorithm 1: TDF of every edge the reduction KEEPS, fitted on its events before the reduction
+        kept_ts = extract_edge_timestamps(cfg, a.dataset, feat_hash=a.keep_keys_hash, n_workers=a.io_workers,
+                                          artifacts_dir=os.path.abspath(a.keep_keys_root))
+        sel = [i for i, k in enumerate(keys) if k in kept_ts]
+        logger.info(f"Keeping {len(sel):,} of {len(keys):,} eligible edges present after the reduction "
+                    f"({a.keep_keys_root}); events {sum(len(gaps[i]) + 1 for i in sel):,} before -> "
+                    f"{sum(len(kept_ts[keys[i]]) for i in sel):,} after")
+        post_counts = {keys[i]: len(kept_ts[keys[i]]) for i in sel}
+        keys, gaps = [keys[i] for i in sel], [gaps[i] for i in sel]
+        del kept_ts
     n_events_total = int(sum(len(v) for v in edge_ts.values()))
     del edge_ts
     lens = np.array([len(g) for g in gaps], dtype=np.int64)
@@ -143,8 +199,13 @@ def main():
             "use_timestamp_diffs": True,
             "units": "raw timestamp units (ns for DARPA E3)",
             "splits": ["train", "val"],
-            "artifacts_dir": os.path.abspath(a.artifacts_dir),
+            "artifacts_dir": os.path.abspath(a.artifacts_dir) if a.artifacts_dir else None,
             "feat_hash": a.feat_hash,
+            "from_construction": os.path.abspath(a.from_construction) if a.from_construction else None,
+            "keep_keys_root": os.path.abspath(a.keep_keys_root) if a.keep_keys_root else None,
+            "algorithm1": bool(a.from_construction and a.keep_keys_root),
+            "timestamps_after_reduction": ({f"{s},{d},{e}": c for (s, d, e), c in post_counts.items()}
+                                           if post_counts is not None else None),
             "n_edges_total": len(counts_all),
             "n_events_total": n_events_total,
             "n_jobs": a.n_jobs,
@@ -164,7 +225,8 @@ def main():
     os.replace(tmp, path)
 
     s = tdf.storage_summary(out)
-    stats = {k: v for k, v in out["metadata"].items() if not k.startswith("per_edge")}
+    stats = {k: v for k, v in out["metadata"].items()
+             if not k.startswith("per_edge") and k != "timestamps_after_reduction"}
     stats["storage"] = s
     stats["file_bytes"] = os.path.getsize(path)
     stats["legacy_vector_bytes_d20_float32"] = s["n_edges"] * 20 * 4

@@ -1644,6 +1644,7 @@ TASK_ARGS = {
         "use_timestamp_diffs": Arg(bool, desc="Compute KDE on timestamp differences (inter-arrival times) instead of raw timestamps."),
         "use_summary_stats": Arg(bool, desc="Use simple (first_ts, last_ts, count) summary vectors instead of KDE/DPGMM. Applied to ALL edges (no min_occurrences filter)."),
         "normalize": Arg(str, desc="How loaded vectors enter the model: 'zscore' (per-dimension z-score across edges; default when unset) or 'none' (vectors as built, e.g. the l1-normalised TDF vector of Eq. 20)."),
+        "integration": Arg(str, desc="How the projected vector enters the TGN edge features: 'replace' (default when unset; it takes the place of the cos(Linear(dt)) time slot on keyed edges) or 'concat' (every edge keeps the time slot and the projected vector, zeros for unkeyed edges, is appended; edge width grows by tgn_time_dim)."),
         # BayesianGaussianMixtureGPU parameters (used by kde_computation.py offline pipeline)
         "n_components": Arg(int, desc="DP truncation level K (stick-breaking)."),
         "gamma": Arg(float, desc="DP concentration parameter."),

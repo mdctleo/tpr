@@ -712,6 +712,17 @@ def get_dimensions_from_data_sample(data):
     return msg_dim, edge_dim, in_dim
 
 
+def kde_integration(cfg):
+    """kde_params.integration ('replace' or 'concat'); 'replace' when kde_params is absent or unset."""
+    kde_params = getattr(cfg, "kde_params", None)
+    if kde_params is None:
+        return "replace"
+    value = getattr(kde_params, "integration", None)
+    if value is None and isinstance(kde_params, dict):
+        value = kde_params.get("integration")
+    return (value or "replace").lower()
+
+
 def get_edge_dim(cfg, msg_dim):
     """Calculate edge feature dimension based on configured edge features.
 
@@ -742,6 +753,9 @@ def get_edge_dim(cfg, msg_dim):
             if not use_tgn:
                 raise TypeError("Edge feature `time_encoding` is only available if TGN is used.")
             edge_dim += tgn_memory_dim
+            if kde_integration(cfg) == "concat":
+                # kde_patch appends the projected vector block (tgn_time_dim wide) to the time slot
+                edge_dim += cfg.training.encoder.tgn.tgn_time_dim
         elif edge_feat == "none":
             pass
         else:

@@ -1,22 +1,77 @@
 {
-  "name": "PIDSMaker Dev Container",
-  "dockerComposeFile": ["../compose-pidsmaker.yml"],
-  "service": "pids",
-  "workspaceFolder": "/home/pids",
-  "forwardPorts": ["${env:DOCKER_PORT}"],
-  "remoteUser": "${env:USER_NAME}",
+  // References:
+  // https://containers.dev/implementors/json_reference/
+  // https://containers.dev/guide/dockerfile
+  //
+  // Scope: editing paper/ + poster/ and running reduction/.
+  // Python deps come from pyproject.toml via `uv sync --extra cpu` (post_create.sh).
+  // The GPU training stack (CUDA torch, postgres on shared_network) is NOT built
+  // here -- use the repo-root Dockerfile with compose-pidsmaker.yml + compose-postgres.yml.
+  "name": "Agentic Development",
+  // --network: rootless slirp4netns with host-loopback access, so the
+  // container can reach services bound to the host's 127.0.0.1 (the
+  // zotero-mcp server) via the gateway address 10.0.2.2. Must be set at
+  // container creation; it cannot be changed on a running container.
+  "runArgs": ["-h", "tpr", "--name", "tpr", "--env-file", ".devcontainer/.env",
+              "--network=slirp4netns:allow_host_loopback=true"],
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "workspaceMount": "source=${localWorkspaceFolder},target=/ws,type=bind,consistency=cached",
+  "workspaceFolder": "/ws",
+  // https://code.visualstudio.com/remote/advancedcontainers/add-local-file-mount
+  "mounts": [
+    // agent-gateway: host MCP socket, container bridge, managed Claude permissions and instructions (all read-only)
+    "source=/run/user/1000/agent-gateway,target=/run/agent-gateway,type=bind,readonly",
+    "source=${localEnv:HOME}/agent-gateway/mcp_bridge.py,target=/opt/agent-gateway/mcp_bridge.py,type=bind,readonly",
+    "source=${localEnv:HOME}/agent-gateway/claude-settings.json,target=/etc/claude-code/managed-settings.json,type=bind,readonly",
+    "source=${localEnv:HOME}/agent-gateway/CLAUDE-gateway.md,target=/etc/claude-code/CLAUDE.md,type=bind,readonly",
+    "source=${localEnv:HOME}/.gitconfig,target=/home/devuser/.gitconfig,type=bind,consistency=cached",
+    "source=${localEnv:HOME}/.claude,target=/home/devuser/.claude,type=bind,consistency=cached",
+    // File mount for GnuPG socket, to allow signing of Git commits.
+    // For the source, run this on host machine:
+    // gpgconf --list-dirs agent-socket
+    //
+    // Ths mount will fail if the agent is not active, in which case run the
+    // following then restart the devcontainer:
+    // gpgconf --launch gpg-agent
+    // "source=/run/user/1000/gnupg/S.gpg-agent,target=/home/devuser/.gnupg/S.gpg-agent,type=bind",
+      "source=${localEnv:HOME}/.zshrc,target=/home/devuser/.zshrc,type=bind,consistency=cached",
+    "source=${localEnv:HOME}/.p10k.zsh,target=/home/devuser/.p10k.zsh,type=bind,consistency=cached",
+    "source=${localEnv:HOME}/.tmux.conf,target=/home/devuser/.tmux.conf,type=bind,consistency=cached",
+    "source=${localEnv:HOME}/.oh-my-zsh,target=/home/devuser/.oh-my-zsh,type=bind,consistency=cached"
+  ],
   "customizations": {
     "vscode": {
+      "settings": {
+        "python.defaultInterpreterPath": "/ws/.venv/bin/python",
+        "latex-workshop.latex.outDir": "%DIR%/build"
+      },
       "extensions": [
-        "ms-python.python",
-        "ms-vscode-remote.remote-containers",
-        "nvidia.nsight-vscode-edition", // For CUDA/GPU debugging
+        "bierner.github-markdown-preview",
+        "DavidAnson.vscode-markdownlint",
         "eamodio.gitlens",
-        "ms-toolsai.jupyter"
+        "James-Yu.latex-workshop",
+        "LittleFoxTeam.vscode-python-test-adapter",
+        "mechatroner.rainbow-csv",
+        "ms-azuretools.vscode-docker",
+        "ms-python.debugpy",
+        "ms-python.python",
+        "ms-python.pylint",
+        "ms-python.vscode-pylance",
+        "ms-toolsai.jupyter",
+        "ms-toolsai.jupyter-keymap",
+        "ms-toolsai.jupyter-renderers",
+        "ms-toolsai.vscode-jupyter-cell-tags",
+        "ms-toolsai.vscode-jupyter-slideshow",
+        "njpwerner.autodocstring",
+        "redhat.vscode-yaml",
+        "streetsidesoftware.code-spell-checker"
       ]
     }
   },
-  "mounts": [],
-  // Keep containers running after VS Code closes
-  "shutdownAction": "none"
+  "postCreateCommand": "bash .devcontainer/post_create.sh",
+  "postStartCommand": "bash .devcontainer/post_start.sh",
+  // 9500: reduction/server.py   8888: jupyter lab
+  "forwardPorts": [9500, 8888]
 }

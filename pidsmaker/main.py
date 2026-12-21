@@ -377,7 +377,7 @@ if __name__ == "__main__":
         if use_kde_patch:
             run_timing.set_value("context", "kde_params", {
                 k: getattr(cfg.kde_params, k, None)
-                for k in ("kde_vectors_dir", "rkhs_dim", "normalize", "min_occurrences", "use_timestamp_diffs")
+                for k in ("kde_vectors_dir", "rkhs_dim", "normalize", "integration", "min_occurrences", "use_timestamp_diffs")
             })
         run_timing.flush()
 

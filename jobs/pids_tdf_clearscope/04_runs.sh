@@ -1,35 +1,35 @@
 #!/bin/bash
-#SBATCH -p htc
-#SBATCH -N 1
-#SBATCH -c 8
-#SBATCH --mem=200G
-#SBATCH --gres=gpu:a100:1
-#SBATCH -t 04:00:00
-#SBATCH -q public
-#SBATCH -A grp_moozmen
+#SBATCH -p a100-80gb
+#SBATCH --mem=256G
+#SBATCH --gres=gpu:1
+#SBATCH --time=04:00:00
+#SBATCH --qos=normal
+#SBATCH -A antoniob
 #SBATCH -o logs/04_runs.%A_%a.out
-#SBATCH -e logs/04_runs.%A_%a.err
-#SBATCH --export=NONE
 
 # Step 4 of 5: one PIDSMaker training + evaluation per array index (no database: the ground
 # truth comes from tdf_exp/label_cache). index -> (detector, config, seed), see common.sh:
-#   KAIROS 0-174 | ORTHRUS 175-349; within a detector: config = (i % 175) / 5, seed = i % 5
+#   KAIROS 0-209 | ORTHRUS 210-419; within a detector: config = (i % 210) / 5, seed = i % 5
 #   configs: base red tdf_b{5,10,100}_d{20,40,60,80,100,200,500,1000} hist{5,10,100} q{5,10,100}
-#            gr_base gr_tdf_all gr_tdf_trainval
+#            gr_base gr_tdf_all gr_tdf_trainval (160-174)  nm_base nm_tdf_all nm_tdf_trainval (175-189)
+#            gr_notime gr_tdf_zscore gr_tdf_perm gr_tdf_concat (190-209, time-slot ablation)
 # Each run gets tdf_exp/runs/<det>/<cfg>/seed<k>/ with construction..feat_inference linked
 # read-only from its prep root and its own batching/training/evaluation; node featurization
 # is therefore frozen per family (paper Sec. VII). The training seed is PIDS_TRAIN_SEED.
 # run.json in that directory holds the timing of every stage (pidsmaker/utils/run_timing.py)
 # and per-epoch metrics; runs with run.json status "ok" are skipped, so re-submitting resumes.
 #
-#   sbatch --dependency=afterok:<03 job> --array=0-349 04_runs.sh          # all 350 runs
-#   sbatch --array=0-349%40 04_runs.sh                                     # at most 40 at a time
+#   sbatch --array=0-189%2 04_runs.sh                                      # all KAIROS runs, 2 at a time
+#   sbatch --qos=standby --array=80-159%20 04_runs.sh                      # a disjoint range on the standby queue
 #   sbatch --array=0 04_runs.sh 1 0                                        # args: RUNS_PER_TASK OFFSET
-#   SMOKE=1 sbatch --export=ALL,SMOKE=1 --array=0,10 04_runs.sh            # 1-epoch check -> tdf_exp/smoke/
+#   sbatch --export=ALL,SMOKE=1 --array=0,10 04_runs.sh                    # 1-epoch check -> tdf_exp/smoke/
+# Never submit two live arrays covering the same index (a task wipes its run dir when it starts).
+# Through the gateway (argument-free scripts): launch/04_ablation.sh (array 0-19 -> indices 190-209)
+# and launch/04_ablation_smoke.sh; the job log is then <checkout>/slurm-<jobid>.out.
 
 RPT=${1:-1}
 OFFSET=${2:-0}
-source /scratch/asawan15/myjobs/projects/default/pids_tdf_clearscope/common.sh
+source /depot/antoniob/data/lin1736/tpr/jobs/pids_tdf_clearscope/common.sh
 activate_env
 cd $PIDS
 echo "Start: $(date) job=${SLURM_JOB_ID:-} task=${SLURM_ARRAY_TASK_ID:-} host=$(hostname) RPT=$RPT OFFSET=$OFFSET SMOKE=${SMOKE:-0}"
@@ -56,6 +56,8 @@ for ((j = 0; j < RPT; j++)); do
         V=$(echo "$EXTRA" | sed -E 's/.*kde_vectors_dir=([^ ]+).*/\1/')
         [ -f "$V/${DATASET}_kde_vectors.pt" ] || { echo "[ERROR] missing features $V"; continue; }
     fi
+    # tainted-batch timing needs the family's TDF file (a missing one is only a warning inside training)
+    [ -f "$TAINT/${DATASET}_kde_vectors.pt" ] || { echo "[ERROR] missing taint vectors $TAINT"; continue; }
 
     rm -rf "$RD"
     make_run_root "$PREP" "$RD"

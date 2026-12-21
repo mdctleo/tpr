@@ -51,6 +51,24 @@ except ImportError:
 from . import inference_loop
 
 
+def time_encoder_slopes(model):
+    """Learned frequencies of the TGN time encoder cos(Linear(1, time_dim)(dt)) in the model
+    as trained: {"n", "min", "median", "max"} of the absolute weights, or None when the model
+    has no such encoder. The plain encoder is pidsmaker.tgn.TimeEncoder (weights in .lin);
+    under the KDE patch the same role is played by kde_encoder.fallback_encoder."""
+    weights = []
+    for module in model.modules():
+        kde_encoder = getattr(module, "kde_encoder", None)
+        lin = getattr(kde_encoder, "fallback_encoder", None) if kde_encoder is not None else getattr(module, "lin", None)
+        if (type(module).__name__ in ("TimeEncoder", "KDEPatchedTimeEncoder")
+                and isinstance(lin, torch.nn.Linear) and lin.in_features == 1):
+            weights.append(lin.weight.detach().abs().flatten().cpu())
+    if not weights:
+        return None
+    w = torch.cat(weights).double()
+    return {"n": int(w.numel()), "min": float(w.min()), "median": float(w.median()), "max": float(w.max())}
+
+
 def main(cfg):
     """Main training loop executing self-supervised pretraining and optional few-shot fine-tuning.
 
@@ -464,6 +482,9 @@ def main(cfg):
             run_timing.set_value("features", "uses_fallback", fb_n)
         except Exception:
             pass
+        slopes = time_encoder_slopes(model)
+        if slopes is not None:
+            run_timing.set_value("training", "time_encoder_slopes", slopes)
         run_timing.flush()
 
     # Log batch timing summary and save results

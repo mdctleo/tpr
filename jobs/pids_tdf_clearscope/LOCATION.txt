@@ -1,2 +1,2 @@
-# Versioned copy of /scratch/asawan15/myjobs/projects/default/pids_tdf_clearscope
-# (submit from that directory: the scripts source its common.sh and write logs/ there).
+# Submitted from this directory in the cluster checkout (/depot/antoniob/data/lin1736/tpr/jobs/pids_tdf_clearscope):
+# the scripts source its common.sh and write logs/ there.

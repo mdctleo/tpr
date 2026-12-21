@@ -8,7 +8,121 @@ version = "4.0.0"
 description = "Intrusion detection framework based on deep learning"
 authors = [{name="mlx-graphs contributors"}]
 readme = "README.md"
-requires-python = ">= 3.9"
+# One stack everywhere: the versions of scripts/apptainer/environment.yaml (PIDSMaker's
+# GPU environment, torch 1.13.1 / Python 3.9). The devcontainer and the cluster differ
+# only in the torch wheel index (extras `cpu` / `cu117`); uv.lock holds both.
+requires-python = ">= 3.9, < 3.10"
+dependencies = [
+  "numpy==1.26.4",
+  "scipy==1.10.1",
+  "pandas==2.2.2",
+  "scikit-learn==1.2.0",
+  "networkx==2.8.7",
+  "igraph==0.11.5",
+  "graphviz==0.20.1",
+  "cairocffi==1.7.0",
+  "matplotlib==3.8.4",
+  "gensim==4.3.1",
+  "nltk==3.8.1",
+  "h5py>=3.10",
+  "psycopg2-binary>=2.9",
+  "tqdm>=4.66",
+  "wandb==0.16.6",
+  "yacs==0.1.8",
+  "pyyaml>=6.0",
+  "pytz==2024.1",
+  "xxhash==3.2.0",
+  "chardet==5.2.0",
+  "psutil",
+  "gdown==5.2.0",
+  "wget==3.2",
+  "torch-geometric==2.5.3",
+]
+
+# torch and the compiled PyG extensions come from a hardware-specific wheel index.
+# `uv sync --extra cpu` is what .devcontainer/post_create.sh runs; the cluster jobs use
+# `uv sync --extra cu117` (jobs/pids_tdf_clearscope/common.sh).
+[project.optional-dependencies]
+cpu = [
+  "torch==1.13.1",
+  "pyg-lib==0.2.0",
+  "torch-scatter==2.1.1",
+  "torch-sparse==0.6.17",
+  "torch-cluster==1.6.1",
+  "torch-spline-conv==1.2.2",
+]
+cu117 = [
+  "torch==1.13.1",
+  "pyg-lib==0.2.0",
+  "torch-scatter==2.1.1",
+  "torch-sparse==0.6.17",
+  "torch-cluster==1.6.1",
+  "torch-spline-conv==1.2.2",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3.5",
+  "pytest-cov>=6.1.1",
+  "pre-commit>=4.2.0",
+  "ruff>=0.11.6",
+  "mkdocs-material>=9.6.12",
+  "mkdocs-glightbox>=0.4.0",
+  "jupyterlab>=4.2",
+  "ipykernel>=6.29",
+]
+
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "cu117" }]]
+
+[tool.uv.sources]
+torch = [
+  { index = "pytorch-cpu", extra = "cpu" },
+  { index = "pytorch-cu117", extra = "cu117" },
+]
+pyg-lib = [
+  { index = "pyg-cpu", extra = "cpu" },
+  { index = "pyg-cu117", extra = "cu117" },
+]
+torch-scatter = [
+  { index = "pyg-cpu", extra = "cpu" },
+  { index = "pyg-cu117", extra = "cu117" },
+]
+torch-sparse = [
+  { index = "pyg-cpu", extra = "cpu" },
+  { index = "pyg-cu117", extra = "cu117" },
+]
+torch-cluster = [
+  { index = "pyg-cpu", extra = "cpu" },
+  { index = "pyg-cu117", extra = "cu117" },
+]
+torch-spline-conv = [
+  { index = "pyg-cpu", extra = "cpu" },
+  { index = "pyg-cu117", extra = "cu117" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu117"
+url = "https://download.pytorch.org/whl/cu117"
+explicit = true
+
+# PyG publishes its compiled extensions as a flat find-links page per torch build.
+[[tool.uv.index]]
+name = "pyg-cpu"
+url = "https://data.pyg.org/whl/torch-1.13.0+cpu.html"
+format = "flat"
+explicit = true
+
+[[tool.uv.index]]
+name = "pyg-cu117"
+url = "https://data.pyg.org/whl/torch-1.13.0+cu117.html"
+format = "flat"
+explicit = true
 
 [tool.setuptools]
 packages = ["pidsmaker"]

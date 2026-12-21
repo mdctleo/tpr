@@ -94,8 +94,13 @@ class TGNEncoder(nn.Module):
             rel_t = last_update[edge_index[0]] - curr_t
             kde_encoder = getattr(self.time_encoder, "kde_encoder", None)
             if self._kde_edge_encoding and kde_encoder is not None:
-                # Global node ids of each TGN edge (edge_index holds local indices into n_id)
-                rel_t_enc = kde_encoder(
+                # Global node ids of each TGN edge (edge_index holds local indices into n_id).
+                # integration 'replace': the vector takes the time slot on keyed edges;
+                # 'concat': the time slot stays and the vector block is appended.
+                kde_forward = (kde_encoder.forward_concat
+                               if getattr(kde_encoder, "integration", "replace") == "concat"
+                               else kde_encoder)
+                rel_t_enc = kde_forward(
                     n_id[edge_index[0]],
                     n_id[edge_index[1]],
                     rel_t.to(h.dtype),

@@ -7,12 +7,15 @@
 #   main      base | red | tdf_b{5,10,100}_d{20,40,60,80,100,200,500,1000}
 #   temporal  hist{5,10,100} | q{5,10,100}        (EULER's shared-range recipe)
 #   gr        gr_base | gr_tdf_all | gr_tdf_trainval   (unfused graph + FAuST CPR)
-# 35 configs x 5 seeds x 2 detectors = 350 runs (array indices 0-349).
+#   nm        nm_base | nm_tdf_all | nm_tdf_trainval   (unfused graph + NodeMerge)
+#   gr_abl    gr_notime | gr_tdf_zscore | gr_tdf_perm | gr_tdf_concat   (time-slot ablation on the CPR root)
+# 42 configs x 5 seeds x 2 detectors = 420 runs (array indices 0-419; KAIROS 0-209, ORTHRUS 210-419).
+# Each array task re-sources this file, so change it only while no 04_runs.sh array is pending.
 
-PIDS=/scratch/asawan15/PIDSMaker
+PIDS=/depot/antoniob/data/lin1736/tpr
 EXP=$PIDS/tdf_exp
 DATASET=CLEARSCOPE_E3
-JOBDIR=/scratch/asawan15/myjobs/projects/default/pids_tdf_clearscope
+JOBDIR=$PIDS/jobs/pids_tdf_clearscope
 
 export PIDS_LABEL_CACHE_DIR=$EXP/label_cache   # ground truth cached once -> runs need no Postgres
 export PYTHONUNBUFFERED=1 PYTHONWARNINGS=ignore PYTHONDONTWRITEBYTECODE=1
@@ -21,11 +24,28 @@ DETECTORS=(kairos orthrus)
 SEEDS=(0 1 2 3 4)
 GR_BOUND=100      # TDF bound and grid size of the graph-reduction family (EULER's CPR run: tdf_b100_d100)
 GR_D=100
+# TDF file of the CPR family: fitted on the unfused train+val events BEFORE CPR, for the edges CPR
+# keeps (paper's Algorithm 1; compute_tdf_pids.py --from_construction / --keep_keys_root).
+# features/<det>/gr_tdf_b100 is the earlier fit on the CPR-reduced stream and is no longer used.
+GR_FEAT=gr_tdf_pre_b$GR_BOUND
+# Same for the NodeMerge family: fitted on the unfused train+val events before NodeMerge, for the
+# edges NodeMerge keeps (prep/<det>_nm_all).
+NM_FEAT=nm_tdf_pre_b$GR_BOUND
+# Control file of the time-slot ablation: the vectors of $GR_FEAT reassigned to the keys by one
+# random permutation (permute_tdf_vectors.py, seed 0): same keys, same vectors, no timing content.
+PERM_FEAT=gr_tdf_perm_b$GR_BOUND
 
 CONFIGS=(base red)
 for B in 5 10 100; do for D in 20 40 60 80 100 200 500 1000; do CONFIGS+=("tdf_b${B}_d${D}"); done; done
 CONFIGS+=(hist5 hist10 hist100 q5 q10 q100)
-CONFIGS+=(gr_base gr_tdf_all gr_tdf_trainval)
+CONFIGS+=(gr_base gr_tdf_all gr_tdf_trainval)        # KAIROS 160-174
+CONFIGS+=(nm_base nm_tdf_all nm_tdf_trainval)        # KAIROS 175-189
+# Time-slot ablation, all on the gr_base / gr_tdf_all root (cpr_root <det> all):
+#   gr_notime      base model without the time slot in the attention edge features
+#   gr_tdf_zscore  gr_tdf_all with z-scored vectors
+#   gr_tdf_perm    gr_tdf_all with the permuted vectors ($PERM_FEAT)
+#   gr_tdf_concat  gr_tdf_all with the vector appended to the time slot instead of replacing it
+CONFIGS+=(gr_notime gr_tdf_zscore gr_tdf_perm gr_tdf_concat)   # KAIROS 190-209
 N_PER_DET=$(( ${#CONFIGS[@]} * ${#SEEDS[@]} ))
 N_TOTAL=$(( N_PER_DET * ${#DETECTORS[@]} ))
 
@@ -41,13 +61,14 @@ base_model() { case $1 in kairos) echo kairos ;; orthrus) echo orthrus_non_snoop
 tdf_model()  { case $1 in kairos) echo kairos_kde_diff ;; orthrus) echo orthrus_kde_diff ;; esac; }
 
 # Shared, read-only "prep" artifact roots (construction -> feat_inference)
-base_root() {      # unreduced, fused graph (BASE). KAIROS reuses the existing root (same flags).
+base_root() {      # unreduced, fused graph (BASE); built by 01 (construction) and 02 (rest).
     case $1 in kairos) echo $PIDS/artifacts_clearscope_temporal ;; orthrus) echo $EXP/prep/orthrus_base ;; esac
 }
 reduced_root()     { echo $EXP/prep/$1_reduced; }      # >=10-event keys collapsed per window (train, val)
 reduced_all_root() { echo $EXP/prep/$1_reduced_all; }  # every repeated key collapsed (BASE+RED graph)
 unfused_root()     { echo $EXP/prep/$1_unfused; }      # construction only, fuse_edge=False
 cpr_root()         { echo $EXP/prep/$1_cpr_$2; }       # $2 = all | trainval
+nm_root()          { echo $EXP/prep/$1_nm_$2; }        # NodeMerge, $2 = all | trainval
 feat_dir()         { echo $EXP/features/$1/$2; }       # <DATASET>_kde_vectors.pt (+ stats)
 
 # The single feat_inference hash of a prep root (fails if there is not exactly one)
@@ -58,9 +79,10 @@ feat_hash() {
     ls -1 "$d"
 }
 
+# Python environment: $PIDS/.venv from pyproject.toml + uv.lock, built once on a login node with
+#   cd $PIDS && uv sync --extra cu117        (UV_CACHE_DIR on scratch to spare the home quota)
 activate_env() {
-    module load mamba
-    source activate pids
+    export PATH=$PIDS/.venv/bin:$PATH
 }
 
 # Postgres (only 01_db_stages.sh needs it; one server at a time on the shared data dir)
@@ -87,12 +109,36 @@ config_spec() {
             EXTRA="--kde_params.kde_vectors_dir=$(feat_dir $det $cfg) --kde_params.rkhs_dim=$k --kde_params.normalize=none" ;;
         gr_base)
             MODEL=$(base_model $det); PREP=$(cpr_root $det all); EXTRA="--construction.fuse_edge=False"
-            TAINT=$(feat_dir $det gr_tdf_b$GR_BOUND) ;;
+            TAINT=$(feat_dir $det $GR_FEAT) ;;
         gr_tdf_all|gr_tdf_trainval)
             local v=${cfg#gr_tdf_}
             MODEL=$(tdf_model $det); PREP=$(cpr_root $det $v)
-            EXTRA="--construction.fuse_edge=False --kde_params.kde_vectors_dir=$(feat_dir $det gr_tdf_b$GR_BOUND) --kde_params.rkhs_dim=$GR_D --kde_params.normalize=none"
-            TAINT=$(feat_dir $det gr_tdf_b$GR_BOUND) ;;
+            EXTRA="--construction.fuse_edge=False --kde_params.kde_vectors_dir=$(feat_dir $det $GR_FEAT) --kde_params.rkhs_dim=$GR_D --kde_params.normalize=none"
+            TAINT=$(feat_dir $det $GR_FEAT) ;;
+        gr_notime)
+            MODEL=$(base_model $det); PREP=$(cpr_root $det all)
+            EXTRA="--construction.fuse_edge=False --batching.edge_features=msg"
+            TAINT=$(feat_dir $det $GR_FEAT) ;;
+        gr_tdf_zscore)
+            MODEL=$(tdf_model $det); PREP=$(cpr_root $det all)
+            EXTRA="--construction.fuse_edge=False --kde_params.kde_vectors_dir=$(feat_dir $det $GR_FEAT) --kde_params.rkhs_dim=$GR_D --kde_params.normalize=zscore"
+            TAINT=$(feat_dir $det $GR_FEAT) ;;
+        gr_tdf_perm)
+            MODEL=$(tdf_model $det); PREP=$(cpr_root $det all)
+            EXTRA="--construction.fuse_edge=False --kde_params.kde_vectors_dir=$(feat_dir $det $PERM_FEAT) --kde_params.rkhs_dim=$GR_D --kde_params.normalize=none"
+            TAINT=$(feat_dir $det $GR_FEAT) ;;
+        gr_tdf_concat)
+            MODEL=$(tdf_model $det); PREP=$(cpr_root $det all)
+            EXTRA="--construction.fuse_edge=False --kde_params.kde_vectors_dir=$(feat_dir $det $GR_FEAT) --kde_params.rkhs_dim=$GR_D --kde_params.normalize=none --kde_params.integration=concat"
+            TAINT=$(feat_dir $det $GR_FEAT) ;;
+        nm_base)
+            MODEL=$(base_model $det); PREP=$(nm_root $det all); EXTRA="--construction.fuse_edge=False"
+            TAINT=$(feat_dir $det $NM_FEAT) ;;
+        nm_tdf_all|nm_tdf_trainval)
+            local v=${cfg#nm_tdf_}
+            MODEL=$(tdf_model $det); PREP=$(nm_root $det $v)
+            EXTRA="--construction.fuse_edge=False --kde_params.kde_vectors_dir=$(feat_dir $det $NM_FEAT) --kde_params.rkhs_dim=$GR_D --kde_params.normalize=none"
+            TAINT=$(feat_dir $det $NM_FEAT) ;;
         *) echo "unknown config $cfg" >&2; return 1 ;;
     esac
 }

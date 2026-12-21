@@ -59,11 +59,15 @@ class PrecomputedKDETimeEncoder(nn.Module):
         kde_vectors_dir: str = "kde_vectors",
         device: Optional[torch.device] = None,
         normalize: Optional[str] = None,
+        integration: str = "replace",
     ):
         super().__init__()
         self.out_channels = out_channels
         self.dataset_name = dataset_name
         self._device = device or torch.device('cpu')
+        if integration not in ("replace", "concat"):
+            raise ValueError(f"kde_params.integration must be 'replace' or 'concat', got {integration}")
+        self.integration = integration
 
         self.rkhs_loader: Optional[RKHSVectorLoader] = None
         if dataset_name is not None:
@@ -115,6 +119,27 @@ class PrecomputedKDETimeEncoder(nn.Module):
         stats['fallback_count'] = stats['fallback_count'] + (batch_size - n_kde)
         return output
 
+    def forward_concat(self, src: torch.Tensor, dst: torch.Tensor, t_diff: torch.Tensor,
+                       edge_type: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """integration='concat': [cos(Linear(t_diff)) for every edge | Linear(vector) for keyed
+        edges, zeros otherwise], width 2 * out_channels."""
+        batch_size = t_diff.shape[0]
+        device = t_diff.device
+        time_enc = self.fallback_encoder(t_diff.view(-1, 1)).cos()
+
+        vec_enc = torch.zeros(batch_size, self.out_channels, device=device, dtype=torch.float32)
+        if self.rkhs_loader is not None and len(self.rkhs_loader) > 0:
+            rkhs_vectors, mask = self.rkhs_loader.get_vectors_batch(src, dst, edge_type)
+            if mask.any():
+                vec_enc[mask] = self.rkhs_projection(rkhs_vectors[mask])
+            n_kde = mask.sum()
+        else:
+            n_kde = 0
+        stats = _kde_state['stats']
+        stats['kde_count'] = stats['kde_count'] + n_kde
+        stats['fallback_count'] = stats['fallback_count'] + (batch_size - n_kde)
+        return torch.cat([time_enc, vec_enc.to(time_enc.dtype)], dim=-1)
+
 
 def patch_for_kde_time_encoding(cfg) -> bool:
     """Replace TGN's TimeEncoder and switch TGNEncoder to the explicit KDE edge encoding."""
@@ -129,6 +154,7 @@ def patch_for_kde_time_encoding(cfg) -> bool:
         dataset_name = cfg.dataset.name if hasattr(cfg, 'dataset') else 'CLEARSCOPE_E3'
         rkhs_dim = kde_params.get('rkhs_dim', 20)
         normalize = kde_params.get('normalize', None) or 'zscore'
+        integration = (kde_params.get('integration', None) or 'replace').lower()
 
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         kde_vectors_dir = kde_params.get('kde_vectors_dir', 'kde_vectors')
@@ -139,6 +165,7 @@ def patch_for_kde_time_encoding(cfg) -> bool:
         logger.info(f"  Dataset: {dataset_name}")
         logger.info(f"  rkhs_dim (d): {rkhs_dim}")
         logger.info(f"  normalize: {normalize}")
+        logger.info(f"  integration: {integration}")
         logger.info(f"  vectors dir: {kde_vectors_dir}")
 
         _kde_state['dataset_name'] = dataset_name
@@ -158,6 +185,7 @@ def patch_for_kde_time_encoding(cfg) -> bool:
                     kde_vectors_dir=kde_vectors_dir,
                     device=_kde_state.get('device', torch.device('cpu')),
                     normalize=normalize,
+                    integration=integration,
                 )
                 self.out_channels = out_channels
 
