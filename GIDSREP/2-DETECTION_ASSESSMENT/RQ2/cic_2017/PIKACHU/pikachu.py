@@ -123,7 +123,7 @@ class PIKACHU:
     def learn_embedding(self, save_file):
         # '''
         print("\nGenerating Short Term embedding...")
-        total_cpu = 1  # os.cpu_count()
+        total_cpu = min(8, len(os.sched_getaffinity(0)))  # cap at 8 to stay within 24 GB SLURM alloc
         print("\nNumber of CPU Available: ", total_cpu)
         #'''
         data_tuple = [(self.args, self.node_list, idx, G) for idx, G in enumerate(self.graphs)]

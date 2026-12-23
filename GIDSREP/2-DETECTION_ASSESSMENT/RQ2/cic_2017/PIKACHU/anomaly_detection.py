@@ -13,7 +13,7 @@ from sklearn import metrics
 import numpy as np
 import pandas as pd
 import random
-from scipy.special import softmax
+from scipy.special import softmax, xlogy
 import pickle
 from multiprocessing import Pool
 
@@ -22,24 +22,51 @@ import os
 import tensorflow as tf
 
 
-def aggregate_neighbors(node_emb, node_list, u, n_u):
-    CNu = [node_emb[node_list.index(str(n))] for n in n_u]
-    Cu = node_emb[node_list.index(str(u))]
+def aggregate_neighbors(node_emb, node_list, u, n_u, node_pos=None):
+    if node_pos is None:
+        CNu = [node_emb[node_list.index(str(n))] for n in n_u]
+        Cu = node_emb[node_list.index(str(u))]
+    else:
+        CNu = [node_emb[node_pos[str(n)]] for n in n_u]
+        Cu = node_emb[node_pos[str(u)]]
     H = 1 / (1 + len(CNu)) * np.add(Cu, sum(Cn for Cn in CNu))
     return np.array(H)
 
 def predict_prob(w, X):
     return softmax(np.dot(X, w.T))
+
+
+def _onehot_log_loss(Y, p, chunk=2048):
+    """sklearn.metrics.log_loss(Y, p) for a 0/1 label matrix Y, computed in blocks of rows.
+
+    Same steps as sklearn 1.2 log_loss: clip p to [eps, 1 - eps] with eps = machine epsilon of p's dtype,
+    renormalise every row, sum -xlogy(Y, p) over each row, then average the per-row losses. sklearn's
+    log_loss copies the (rows x nodes) matrix several times and sorts it to infer the label type; on
+    CIC-IDS 2017 that took about 80% of the training time and set the memory peak. The cost is only
+    printed: the gradient in propagate() does not use it, so the trained weights do not change.
+    """
+    eps = np.finfo(p.dtype).eps
+    losses = np.empty(p.shape[0], dtype=np.float64)
+    for i in range(0, p.shape[0], chunk):
+        pc = np.clip(p[i:i + chunk], eps, 1 - eps)
+        pc = pc / pc.sum(axis=1)[:, np.newaxis]
+        losses[i:i + chunk] = -xlogy(Y[i:i + chunk], pc).sum(axis=1)
+    return np.average(losses)
     # return softmax(np.dot(X, w) + b)
 
 def calculate_edge_probability(w, node_emb, node_list, G,
                                kde_dict=None, reverse_node_map=None,
                                kde_dim=0, kde_zero=None):
+    # Precompute node -> row-index map ONCE per snapshot. The original code
+    # called node_list.index(str(n)) for every neighbor of every edge, an
+    # O(|nodes|) scan that dominated runtime (~14 CPU-hours/case). A dict
+    # lookup makes neighbour aggregation O(1) per neighbour.
+    node_pos = {name: i for i, name in enumerate(node_list)}
     edge_scores = []
     for u, v, data in G.edges(data=True):
         if 1==1:#(u, v, data['anom']) not in edges:
             Nu = [n for n in G.neighbors(u)]
-            Hu = aggregate_neighbors(node_emb, node_list, u, Nu)
+            Hu = aggregate_neighbors(node_emb, node_list, u, Nu, node_pos)
             if kde_dict is not None:
                 kde_vec = _lookup_kde(u, v, kde_dict, reverse_node_map, kde_zero)
                 Hu = np.concatenate([Hu, kde_vec])
@@ -47,7 +74,7 @@ def calculate_edge_probability(w, node_emb, node_list, G,
             Pv = predict_prob(w, Hu)
 
             Nv = [n for n in G.neighbors(v)]
-            Hv = aggregate_neighbors(node_emb, node_list, v, Nv)
+            Hv = aggregate_neighbors(node_emb, node_list, v, Nv, node_pos)
             if kde_dict is not None:
                 kde_vec = _lookup_kde(v, u, kde_dict, reverse_node_map, kde_zero)
                 Hv = np.concatenate([Hv, kde_vec])
@@ -68,6 +95,25 @@ def _lookup_kde(u_id, v_id, kde_dict, reverse_node_map, kde_zero):
         return kde_zero
     return kde_dict.get((u_ip, v_ip), kde_zero)
 
+
+def _score_graph_worker(task):
+    """Top-level worker: score every edge of one snapshot graph.
+
+    Packaged as a module-level function (picklable) so it can be dispatched to
+    a multiprocessing Pool. `task` bundles the frozen weights, the snapshot's
+    frozen node embeddings, the node list, the snapshot graph, and optional KDE
+    context.
+    """
+    (w, node_emb, node_list, G,
+     kde_dict, reverse_node_map, kde_dim, kde_zero) = task
+    return calculate_edge_probability(
+        w, node_emb, node_list, G,
+        kde_dict=kde_dict,
+        reverse_node_map=reverse_node_map,
+        kde_dim=kde_dim,
+        kde_zero=kde_zero,
+    )
+
 class AnomalyDetection:
     def __init__(self, args, node_list, node_map, node_embeddings, idx, kde_dict=None):
         self.args = args
@@ -76,6 +122,8 @@ class AnomalyDetection:
         self.node_embeddings = node_embeddings
         self.idx = idx
         self.kde_dict = kde_dict
+        self.train_seconds = None   # set by anomaly_detection (edge-probability weights)
+        self.score_seconds = None   # set by anomaly_detection (per-snapshot scoring)
         # Build reverse map: int_id → ip_str
         self.reverse_node_map = {v: k for k, v in node_map.items()} if kde_dict else None
         if kde_dict:
@@ -108,7 +156,7 @@ class AnomalyDetection:
         #calculate activation function
         p = softmax(np.dot(X, w.T))
         # find the cost (cross entropy)
-        cost = log_loss(Y, p)
+        cost = _onehot_log_loss(Y, p)  # = log_loss(Y, p); see _onehot_log_loss
 
         # find gradient (back propagation)
         dw = (1 / m) * np.dot((p - Y).T, X)
@@ -264,6 +312,7 @@ class AnomalyDetection:
                     tr_time = timer()
                     parameters, costs = self.gradient_descent(w, train_x, train_y, self.args.iter, self.args.alpha)
                     train_time=timer() - tr_time
+                    self.train_seconds = train_time
                     w = parameters["w"]
 
                     with open(prob_param_file, 'wb') as f:
@@ -275,27 +324,39 @@ class AnomalyDetection:
                 total_cpu = 1 # os.cpu_count()
                 print("\nNumber of CPU Available: ", total_cpu)
 
-                graph_tuple = [(w, self.node_embeddings[self.args.trainwin + idx], self.node_list, G) for idx, G in enumerate(graphs[self.args.trainwin:])]
+                graph_tuple = [
+                    (w, self.node_embeddings[self.args.trainwin + idx], self.node_list, G,
+                     self.kde_dict, self.reverse_node_map, self.kde_dim, self.kde_zero)
+                    for idx, G in enumerate(graphs[self.args.trainwin:])
+                ]
                 te_time = timer()
-                '''
-                with Pool(total_cpu) as pool:
-                    all_graph_edges = pool.starmap(calculate_edge_probability, graph_tuple)
-                pool.close()
-                train_time=0
-                '''
-                train_time=0
-                
-                all_graph_edges=[]
-                for i in tqdm(graph_tuple):
-                    all_graph_edges.append(calculate_edge_probability(
-                        i[0], i[1], i[2], i[3],
-                        kde_dict=self.kde_dict,
-                        reverse_node_map=self.reverse_node_map,
-                        kde_dim=self.kde_dim,
-                        kde_zero=self.kde_zero))
-                 
+                train_time = 0
+
+                # ── Parallel per-snapshot scoring ────────────────────────────
+                # Frozen-detector inference over ~288 snapshots is embarrassingly
+                # parallel: each snapshot graph is scored independently. We use a
+                # 'fork' Pool so the large frozen embeddings and the task list are
+                # shared copy-on-write (no per-task pickling). This is safe here
+                # because the workers are pure NumPy/SciPy and never call into the
+                # imported TensorFlow runtime. Worker count is controlled by
+                # PIKACHU_WORKERS (default 16).
+                import multiprocessing as _mp
+                n_proc = int(os.environ.get('PIKACHU_WORKERS', 16))
+                n_proc = max(1, min(n_proc, len(graph_tuple)))
+                print("\nScoring %d snapshots with %d worker(s)..." % (len(graph_tuple), n_proc))
+                if n_proc == 1:
+                    all_graph_edges = [_score_graph_worker(t) for t in tqdm(graph_tuple)]
+                else:
+                    _ctx = _mp.get_context('fork')
+                    with _ctx.Pool(n_proc) as pool:
+                        all_graph_edges = list(
+                            tqdm(pool.imap(_score_graph_worker, graph_tuple, chunksize=1),
+                                 total=len(graph_tuple))
+                        )
+
                 print("\nEdge Probability Estimation Completed...   [%s Sec.]" % (timer() - te_time))
                 test_time=timer() - te_time
+                self.score_seconds = test_time
                 edge_scores = [edges for g_edges in all_graph_edges for edges in g_edges]
                 edge_scores = pd.DataFrame(edge_scores, columns=['src', 'dest',  'score', 'snapshot', 'time', 'label'])
                 result_file = self.args.dataset + '_d' + str(self.args.dimensions) + 'all_users.csv'

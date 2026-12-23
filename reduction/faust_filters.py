@@ -4,8 +4,9 @@ Log-reduction filters in Python over PIDSMaker edge windows.
 Two filters of the vendored FAuST daemon (reduction/faust/) are reproduced so they can run
 offline on the edge lists PIDSMaker saves per time window:
 
-- CPR  (FAuST REDUNDANT_IO, event_analysis.h): drops repeated read/write events between the
-  same process and object when no new information flow occurred in between. Edge-only.
+- CPR  (FAuST REDUNDANT_IO, paper Algorithm 3): drops repeated read/write events between the
+  same process and object when no new information flow occurred in between, keeping the first
+  event of a run. Edge-only. cpr_flows() is the same rule over a host-flow log (EULER / PiKachu).
 - LogGC (FAuST logGC.cpp): removes dead processes that affected nothing still alive and dead
   temporary files, recursing to their parents. Needs process-exit and file-unlink times
   (see reduction/liveness.py). Removes nodes.
@@ -121,67 +122,117 @@ def _removed_per_type(etype: np.ndarray, keep: np.ndarray) -> Dict[int, int]:
     return {int(i): int(c) for i, c in zip(ids, counts)}
 
 
-def cpr(window: WindowEdges) -> Tuple[np.ndarray, Dict]:
+def _cpr_core(n: int, events) -> Tuple[np.ndarray, int, int, int]:
     """
-    FAuST CPR (REDUNDANT_IO) over one window.
+    FAuST CPR (paper Algorithm 3) over one batch of `n` events in log order.
 
-    Per (process, object, read|write) a live edge spans T_s (first kept event) .. T_e (latest
-    event). A repeat creates a new flow, and is kept as a new live edge, iff since T_e
-      - read : the object was written by anyone, or the process read anything;
-      - write: the process read anything.
-    Otherwise the previous T_e event is dropped (unless it is T_s) and the repeat becomes T_e,
-    so the first and last event of a redundant run survive. OPEN/EXECUTE/CONNECT/CLONE pass
-    through untouched.
+    `events` yields (i, key, watch, mark) for every event that CPR considers, where `key`
+    identifies the edge (the live edge e' of that key spans T_s .. T_e), `watch` lists the
+    "last seen" markers that signal a new information flow when they moved after T_e, and
+    `mark` is the marker this event sets. A repeat of a live edge with no new flow since T_e
+    is redundant: the repeat is removed and e'.end moves to it (e.remove(); e'.end <- e.end),
+    so only the first event of a redundant run survives. A repeat after a new flow starts a
+    new live edge and is kept.
+
+    Retention follows the paper's pseudocode and the EULER / PiKachu reduction of the CIC-IDS
+    2017 flow log (GIDSREP faust-reduction, decided 2026-12-22). The vendored C++ daemon
+    (reduction/faust/event_analysis.h) instead drops the previous T_e event and keeps the
+    repeat, so first and last survive; the KAIROS gr-family results produced before this
+    change (tdf_exp/prep/*cpr*) used that first-and-last rule.
+
+    Returns (keep mask, repeats seen, repeats that started a new flow, distinct edges).
     """
-    n = len(window)
     keep = np.ones(n, dtype=bool)
-    src, dst, etype = window.src, window.dst, window.etype
-
-    live: Dict[Tuple[int, int, int], list] = {}
-    last_read: Dict[int, int] = {}
-    last_write: Dict[int, int] = {}
+    live: Dict[tuple, list] = {}
+    last: Dict[tuple, int] = {}
     repeats = 0
     new_flows = 0
-
-    for i in range(n):
-        et = int(etype[i])
-        if et in READ_TYPES:
-            cls, proc, obj = _READ, int(dst[i]), int(src[i])
-        elif et in WRITE_TYPES:
-            cls, proc, obj = _WRITE, int(src[i]), int(dst[i])
-        else:
-            continue
-
-        key = (proc, obj, cls)
+    for i, key, watch, mark in events:
         state = live.get(key)
         if state is None:
             live[key] = [i, i]
         else:
             repeats += 1
-            t_s, t_e = state
-            if cls == _READ:
-                new_flow = last_write.get(obj, -1) > t_e or last_read.get(proc, -1) > t_e
-            else:
-                new_flow = last_read.get(proc, -1) > t_e
+            t_e = state[1]
+            new_flow = False
+            for w in watch:
+                if last.get(w, -1) > t_e:
+                    new_flow = True
+                    break
             if new_flow:
                 new_flows += 1
                 live[key] = [i, i]
             else:
-                if t_e != t_s:
-                    keep[t_e] = False
+                keep[i] = False
                 state[1] = i
+        last[mark] = i
+    return keep, repeats, new_flows, len(live)
 
-        if cls == _READ:
-            last_read[proc] = i
-        else:
-            last_write[obj] = i
 
+def _window_events(window: WindowEdges):
+    """CPR event stream of a provenance window: reads and writes, everything else passes through."""
+    src, dst, etype = window.src, window.dst, window.etype
+    for i in range(len(window)):
+        et = int(etype[i])
+        if et in READ_TYPES:
+            proc, obj = int(dst[i]), int(src[i])
+            # new flow since T_e iff the object was written by anyone or the process read anything
+            yield i, (proc, obj, _READ), (("w", obj), ("r", proc)), ("r", proc)
+        elif et in WRITE_TYPES:
+            proc, obj = int(src[i]), int(dst[i])
+            # new flow since T_e iff the process read anything
+            yield i, (proc, obj, _WRITE), (("r", proc),), ("w", obj)
+
+
+def cpr(window: WindowEdges) -> Tuple[np.ndarray, Dict]:
+    """
+    FAuST CPR (REDUNDANT_IO) over one window of provenance edges.
+
+    Per (process, object, read|write) a live edge spans T_s (first kept event) .. T_e (latest
+    event). A repeat creates a new flow, and is kept as a new live edge, iff since T_e
+      - read : the object was written by anyone, or the process read anything;
+      - write: the process read anything.
+    Otherwise the repeat is dropped and becomes T_e, so only the first event of a redundant
+    run survives (see _cpr_core). OPEN/EXECUTE/CONNECT/CLONE pass through untouched.
+    """
+    n = len(window)
+    keep, repeats, new_flows, _ = _cpr_core(n, _window_events(window))
     stats = {
         "edges_in": n,
         "edges_kept": int(keep.sum()),
         "repeats_seen": repeats,
         "repeats_with_new_flow": new_flows,
-        "removed_per_etype": _removed_per_type(etype, keep),
+        "removed_per_etype": _removed_per_type(window.etype, keep),
+    }
+    return keep, stats
+
+
+def _flow_events(src: np.ndarray, dst: np.ndarray):
+    """CPR event stream of a host-flow log: every flow is a write src -> dst and dst receives."""
+    for i in range(len(src)):
+        a, b = int(src[i]), int(dst[i])
+        yield i, (a, b), (("r", a),), ("r", b)
+
+
+def cpr_flows(src: np.ndarray, dst: np.ndarray) -> Tuple[np.ndarray, Dict]:
+    """
+    FAuST CPR transcribed to a host graph (EULER / PiKachu on CIC-IDS 2017): nodes are hosts,
+    an event is a flow src -> dst, and the in-flows of a host are its reads. A repeated flow
+    A -> B is redundant, and removed, unless some flow X -> A arrived after the live A -> B
+    edge's last event. Rows must be in log order; the caller resets state per batch (EULER:
+    100,000 events) by calling this once per batch. Same decisions as GIDSREP's
+    faust-reduction/reduce_euler_faust.py cpr_batch(retain='first', order='seq').
+    """
+    n = int(len(src))
+    keep, repeats, new_flows, pairs = _cpr_core(n, _flow_events(src, dst))
+    stats = {
+        "events": n,
+        "kept": int(keep.sum()),
+        "removed": int(n - keep.sum()),
+        "merged": repeats - new_flows,
+        "repeats_seen": repeats,
+        "repeats_with_new_flow": new_flows,
+        "pairs": pairs,
     }
     return keep, stats
 
