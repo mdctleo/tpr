@@ -163,10 +163,13 @@ def stage_detect(a):
     os.makedirs(os.path.join(run, "results"), exist_ok=True)
     cwd = os.getcwd()
     os.chdir(run)
+    backend = os.environ.get("PIKACHU_BACKEND", "cpu")   # cpu: anomaly_detection.py; gpu: anomaly_detection_gpu.py
+    if backend not in ("cpu", "gpu"):
+        raise SystemExit(f"PIKACHU_BACKEND must be cpu or gpu, got {backend!r}")
     rec = {"config": a.config, "seed": a.seed, "graph": a.graph, "feature": a.feature, "mode": a.mode,
            "dim": a.dim, "status": "running", "run_dir": run, "host": socket.gethostname(),
            "slurm_job": os.environ.get("SLURM_JOB_ID"), "start": time.strftime("%Y-%m-%d %H:%M:%S"),
-           "pikachu_workers": os.environ.get("PIKACHU_WORKERS"), "stages": {}}
+           "pikachu_workers": os.environ.get("PIKACHU_WORKERS"), "backend": backend, "stages": {}}
     try:
         t_all = time.time()
         set_seeds(a.seed)
@@ -210,13 +213,19 @@ def stage_detect(a):
 
         # 4. edge-probability weights (trained per run with the run's seed) and scoring
         args = pikachu_args(csv, a.trainwin, a.alpha, a.support, a.iter, a.epoch, a.walklen, a.numwalk)
-        ad = AnomalyDetection(args, node_list, node_map, long_term, idx=0, kde_dict=kde)
+        if backend == "gpu":
+            from anomaly_detection_gpu import AnomalyDetectionGPU, device_info
+            ad = AnomalyDetectionGPU(args, node_list, node_map, long_term, idx=0, kde_dict=kde)
+        else:
+            ad = AnomalyDetection(args, node_list, node_map, long_term, idx=0, kde_dict=kde)
         param = "weights/param_" + DATASET + "_" + FILE_TAG + "_d" + str(DIM) + ("_kde" if kde else "")
         t = time.time()
         edge_scores, pik_metrics = ad.anomaly_detection(graphs, param_file=param)
         rec["stages"]["weights_and_scoring_s"] = round(time.time() - t, 3)
         rec["stages"]["weights_train_s"] = round(ad.train_seconds or 0.0, 3)
         rec["stages"]["scoring_s"] = round(ad.score_seconds or 0.0, 3)
+        if backend == "gpu":
+            rec["gpu"] = device_info(ad.device)
         cutoff = float(pik_metrics["cutoff"])
 
         # 5. metrics: reduced view (flows the run scored) and original view (removed flows = not flagged)

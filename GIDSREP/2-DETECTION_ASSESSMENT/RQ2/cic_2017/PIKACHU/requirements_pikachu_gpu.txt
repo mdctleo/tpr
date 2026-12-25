@@ -1,0 +1,8 @@
+# PyTorch for the GPU backend of the detect stage (anomaly_detection_gpu.py), installed on top of
+# requirements_pikachu.txt into a second venv, pikachu_exp/env_gpu, by jobs/01_prepare_gpu.sh.
+# torch 2.4.1 is the last release with Python 3.8 wheels. The cu121 wheel bundles the CUDA 12.1
+# runtime and needs an NVIDIA driver >= 525.60 on the node; if 01_prepare_gpu.sh reports that CUDA is
+# unavailable, switch the index to https://download.pytorch.org/whl/cu118 (driver >= 450.80).
+--index-url https://download.pytorch.org/whl/cu121
+--extra-index-url https://pypi.org/simple
+torch==2.4.1

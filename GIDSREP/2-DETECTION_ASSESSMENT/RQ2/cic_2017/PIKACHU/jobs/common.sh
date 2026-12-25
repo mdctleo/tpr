@@ -17,8 +17,8 @@ PIK_ENV=${PIK_ENV:-$PIK_ROOT/env}                     # Python 3.8 venv (require
 PIK_INPUTS=$PIK_ROOT/inputs                           # cic_20.csv (link), cic_20_red.csv, cic_20_cpr.csv, reduction_summary.json
 PIK_FEATURES=$PIK_ROOT/features                       # the 20 per-edge feature files
 PIK_EMBED=$PIK_ROOT/embeddings                        # one frozen embedding per graph (base, red, cpr)
-PIK_RUNS=$PIK_ROOT/runs                               # runs/<config>/seed<NN>/{run.json,scores.npz}
-PIK_SUMMARY=$PIK_ROOT/summary
+PIK_RUNS=${PIK_RUNS:-$PIK_ROOT/runs}                  # runs/<config>/seed<NN>/{run.json,scores.npz}; the GPU launchers set runs_gpu
+PIK_SUMMARY=${PIK_SUMMARY:-$PIK_ROOT/summary}         # the GPU launchers set summary_gpu
 PY=${PY:-$PIK_ENV/bin/python}
 
 N_SEEDS=${N_SEEDS:-5}
