@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Apply a log-reduction technique (FAuST's CPR or LogGC, or NodeMerge, all in
-reduction/faust_filters.py) to PIDSMaker's construction-stage window graphs and write the
-reduced graphs to a sibling artifacts root.
+Apply one of the eight FAuST log-reduction techniques (cpr, loggc, nodemerge, pcar, logapprox,
+winnower, dpr_fd, dpr_sd, all in reduction/faust_filters.py) to PIDSMaker's construction-stage
+window graphs and write the reduced graphs to a sibling artifacts root. One window is one FAuST
+epoch: every technique resets its state per window.
 
 Input  (read-only): <artifacts_dir>/construction/<DATASET>/construction/<hash>/
                     (most recently modified <hash>): nx/graph_<day>/<window> MultiDiGraphs,
@@ -28,18 +29,20 @@ Usage:
     python scripts/reduce_graphs_faust.py CADETS_E3 --technique loggc --artifacts_dir ./artifacts --output_dir ./artifacts_loggc
     python scripts/reduce_graphs_faust.py CLEARSCOPE_E3 --technique nodemerge --artifacts_dir <unfused root> \
         --output_dir <out root> --splits train val test [--nm_initial_stage_s 2 --nm_min_support 3]
+    python scripts/reduce_graphs_faust.py THEIA_E3 --technique dpr_sd --artifacts_dir <unfused root> --output_dir <out root>
 
---technique nodemerge first walks every processed day in time order (learning pass: first write
-per file, process starts, accesses in the initial stage), learns the templates from the train
-and val rows and plans the merges (reduction/faust_filters.py, NodeMergeLearner); the per-window
-pass then drops the planned edges. It needs the node path table node_to_paths.pkl: --node_paths,
-else <source hash dir>/node_id_to_path/, else $PIDS_LABEL_CACHE_DIR/<DATASET>/. The templates,
-the matches and the statistics go to nodemerge_templates.json in the output hash dir.
+--technique nodemerge, logapprox and winnower need the node path table node_to_paths.pkl
+(file paths, subject executables): --node_paths, else <source hash dir>/node_id_to_path/, else
+$PIDS_LABEL_CACHE_DIR/<DATASET>/. nodemerge learns its templates within each window (FAuST
+Appendix A, Algorithm 2) and has no learning pass over days.
 
 --technique loggc additionally needs the Postgres database of the dataset (same
 --database_* flags and defaults as pidsmaker) and the raw DARPA JSON under --raw_dir
 (default /data/, where the database loaders expect it). The recovered exit/unlink table is
-cached as liveness.pt in the output hash dir. --technique cpr touches neither.
+cached as liveness.pt in the output hash dir. cpr, pcar, dpr_fd and dpr_sd need neither.
+
+reduction_summary.json reports per split the edges in and kept, the bytes of the source and
+written window files, and the technique's own counters summed over its windows.
 
 Run this right after the construction run whose graphs you want reduced: the latest-modified
 hash dir is picked, and reduction_summary.json records which one it was.
@@ -65,9 +68,14 @@ from pidsmaker.config.config import DATASET_DEFAULT_CONFIG  # noqa: E402
 from pidsmaker.config.pipeline import TASK_FINISHED_FILE  # noqa: E402
 from pidsmaker.utils.dataset_utils import ntype2id, rel2id_darpa_tc  # noqa: E402
 from pidsmaker.utils.utils import datetime_to_ns_time_US  # noqa: E402
-from reduction.faust_filters import Liveness, NodeMergeLearner, WindowEdges, cpr, loggc, nodemerge  # noqa: E402
+from reduction.faust_filters import (  # noqa: E402
+    Liveness, WindowEdges, cpr, dpr_fd, dpr_sd, logapprox, loggc, nodemerge, pcar, winnower,
+)
 
-TECHNIQUES = ("cpr", "loggc", "nodemerge")
+TECHNIQUES = ("cpr", "loggc", "nodemerge", "pcar", "logapprox", "winnower", "dpr_fd", "dpr_sd")
+NODE_PATH_TECHNIQUES = ("nodemerge", "logapprox", "winnower")
+# window-level counters that are not summed into the technique totals (handled separately)
+_SKIP_STAT_KEYS = {"edges_in", "edges_kept", "removed_per_etype"}
 SPLITS = ("train", "val", "test")
 NX_DIR = "nx"
 DICTS_DIR = "indexid2msg"
@@ -132,21 +140,40 @@ def window_from_graph(graph: nx.MultiDiGraph, file_name: str) -> Tuple[WindowEdg
     return window, order
 
 
-def reduce_window(graph: nx.MultiDiGraph, file_name: str, technique: str, liveness,
-                  plan=None) -> Tuple[np.ndarray, set, Dict]:
+def reduce_window(graph: nx.MultiDiGraph, file_name: str, technique: str, liveness=None,
+                  node_paths=None, nm_params=None) -> Tuple[np.ndarray, set, Dict]:
     """Keep-mask over graph.edges(keys=True) in iteration order, LogGC-removed nodes, stats."""
     window, order = window_from_graph(graph, file_name)
+    removed_nodes = set()
     if technique == "cpr":
         keep_sorted, stats = cpr(window)
-        removed_nodes = set()
-    elif technique == "nodemerge":
-        keep_sorted, stats = nodemerge(window, plan)
-        removed_nodes = set()
-    else:
+    elif technique == "loggc":
         keep_sorted, removed_nodes, stats = loggc(window, liveness)
+    elif technique == "nodemerge":
+        keep_sorted, stats = nodemerge(window, node_paths, **(nm_params or {}))
+    elif technique == "pcar":
+        keep_sorted, stats = pcar(window)
+    elif technique == "logapprox":
+        keep_sorted, stats = logapprox(window, node_paths)
+    elif technique == "winnower":
+        keep_sorted, stats = winnower(window, node_paths)
+    elif technique == "dpr_fd":
+        keep_sorted, stats = dpr_fd(window)
+    elif technique == "dpr_sd":
+        keep_sorted, stats = dpr_sd(window)
+    else:
+        raise ValueError(f"unknown technique {technique}")
     keep = np.empty_like(keep_sorted)
     keep[order] = keep_sorted
     return keep, removed_nodes, stats
+
+
+def accumulate_stats(totals: Dict, stats: Dict) -> None:
+    """Sum the technique's integer counters over windows (lists and dicts are not summed)."""
+    for k, v in stats.items():
+        if k in _SKIP_STAT_KEYS or isinstance(v, bool) or not isinstance(v, int):
+            continue
+        totals[k] = totals.get(k, 0) + v
 
 
 def masked_graph(graph: nx.MultiDiGraph, keep: np.ndarray) -> nx.MultiDiGraph:
@@ -225,41 +252,6 @@ def load_node_paths(explicit: str, src_hash_dir: str, dataset: str) -> Tuple[Dic
     )
 
 
-def learn_nodemerge_plan(args, src_nx: str, days: Dict[str, list], node_paths: Dict[int, dict]):
-    """Learning pass over every processed day in time order; returns the plan and its wall time."""
-    t_start = time.time()
-    processed = list(args.splits) + list(args.copy_splits)
-    learn_splits = [s for s in ("train", "val") if s in args.splits]
-    if not learn_splits:
-        raise ValueError("nodemerge learns its templates from the train/val splits; include them in --splits")
-    learner = NodeMergeLearner(int(round(args.nm_initial_stage_s * 1e9)), learn_splits=learn_splits,
-                               plan_splits=list(args.splits))
-    order = chronological_days(days, processed)
-    log(f"NodeMerge learning pass over {[d for _, d in order]} (templates from {learn_splits}, "
-        f"merges planned for {list(args.splits)})")
-    files = []
-    for split, day in order:
-        day_in = os.path.join(src_nx, day)
-        if not os.path.isdir(day_in):
-            continue
-        files += [(split, os.path.join(day_in, name)) for name in sorted(os.listdir(day_in))]
-    split_of = {p: s for s, p in files}
-    for path, graph in iter_graphs([p for _, p in files]):
-        window, _ = window_from_graph(graph, os.path.basename(path))
-        learner.observe(split_of[path], window)
-    log(f"  {learner.n_windows} windows, {learner.n_edges} edges, {len(learner.start)} subjects with an "
-        f"observed start, {len(learner.first_write)} files written")
-    plan = learner.finish(node_paths, args.nm_min_support, args.nm_min_utilization)
-    st = plan.stats
-    log(f"  {st['rows_learn']} FAP rows over {st['applications_with_rows']} applications -> "
-        f"{st['templates']} templates for {st['applications_with_templates']} applications; "
-        f"{st['matched_subjects']} subjects matched, {st['merged_edges']} access edges merged "
-        f"(support sweep: {st['support_sweep']})")
-    if st["mining_capped_apps"]:
-        log(f"  WARNING: itemset mining hit its cap for {len(st['mining_capped_apps'])} applications")
-    return plan, round(time.time() - t_start, 3)
-
-
 def connect_db(dataset: str, args):
     import psycopg2
 
@@ -328,30 +320,28 @@ def run(args) -> Dict:
         liveness, liveness_meta = load_or_build_liveness(
             args.dataset, args, os.path.join(out_hash_dir, "liveness.pt")
         )
-    plan, nodemerge_meta = (None, None)
-    if args.technique == "nodemerge":
+    node_paths, node_paths_src = (None, None)
+    if args.technique in NODE_PATH_TECHNIQUES:
         node_paths, node_paths_src = load_node_paths(args.node_paths, src_hash_dir, args.dataset)
         log(f"Node paths: {len(node_paths)} entries from {node_paths_src}")
-        plan, learn_seconds = learn_nodemerge_plan(args, src_nx, days, node_paths)
-        nodemerge_meta = {**plan.params, **{k: v for k, v in plan.stats.items() if k != "rows_per_app_top"},
-                          "learning_seconds": learn_seconds, "node_paths_source": node_paths_src}
-        os.makedirs(out_hash_dir, exist_ok=True)
-        with open(os.path.join(out_hash_dir, "nodemerge_templates.json"), "w") as f:
-            json.dump({**plan.to_json(), "learning_seconds": learn_seconds,
-                       "node_paths_source": node_paths_src}, f, indent=1)
         np_dir = os.path.join(out_hash_dir, "node_id_to_path")
         if not os.path.exists(os.path.join(np_dir, "node_to_paths.pkl")):
             os.makedirs(np_dir, exist_ok=True)
             torch.save(node_paths, os.path.join(np_dir, "node_to_paths.pkl"))
+    nm_params = None
+    if args.technique == "nodemerge":
+        nm_params = {"initial_stage_ns": int(round(args.nm_initial_stage_s * 1e9)),
+                     "min_support": int(args.nm_min_support)}
 
     summary = {
         "technique": args.technique,
         "dataset": args.dataset,
         "source_hash_dir": src_hash_dir,
         "output_hash_dir": out_hash_dir,
+        "params": nm_params or {},
+        "node_paths_source": node_paths_src,
         "splits": {},
         "liveness": liveness_meta,
-        "nodemerge": nodemerge_meta,
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 
@@ -361,11 +351,11 @@ def run(args) -> Dict:
     for split in list(args.splits) + list(args.copy_splits):
         reduce_split = split in args.splits
         t_split = time.time()
-        totals = {"files": 0, "edges_in": 0, "edges_kept": 0, "removed_per_etype": {}}
+        totals = {"files": 0, "edges_in": 0, "edges_kept": 0, "bytes_in": 0, "bytes_out": 0,
+                  "removed_per_etype": {}}
         nodes_before, nodes_after = set(), set()
         trimmed_nodes = set()
-        loggc_totals = {"processes_removed": 0, "files_removed": 0, "trims_attempted": 0}
-        nm_totals = {"merged_edges": 0, "windows_with_merges": 0}
+        technique_totals: Dict[str, int] = {"windows_with_removals": 0}
 
         for day in days[split]:
             day_in = os.path.join(src_nx, day)
@@ -375,24 +365,30 @@ def run(args) -> Dict:
             day_out = os.path.join(out_nx, day)
             os.makedirs(day_out)
             for name in sorted(os.listdir(day_in)):
-                graph = torch.load(os.path.join(day_in, name), weights_only=False)
+                src_path = os.path.join(day_in, name)
+                out_path = os.path.join(day_out, name)
+                graph = torch.load(src_path, weights_only=False)
+                totals["bytes_in"] += os.path.getsize(src_path)
                 if not reduce_split:
                     # copied unreduced (e.g. the raw test split of the train/val-only CPR config)
-                    shutil.copy2(os.path.join(day_in, name), os.path.join(day_out, name))
+                    shutil.copy2(src_path, out_path)
                     n_e = graph.number_of_edges()
                     totals["files"] += 1
                     totals["edges_in"] += n_e
                     totals["edges_kept"] += n_e
+                    totals["bytes_out"] += os.path.getsize(out_path)
                     nodes_before |= set(graph.nodes())
                     nodes_after |= set(graph.nodes())
                     continue
-                keep, removed_nodes, stats = reduce_window(graph, name, args.technique, liveness, plan)
+                keep, removed_nodes, stats = reduce_window(graph, name, args.technique, liveness,
+                                                           node_paths, nm_params)
                 if not keep.any():
                     raise RuntimeError(
                         f"{args.technique} would leave window {day}/{name} empty; aborting (downstream cannot handle empty windows)"
                     )
                 reduced = masked_graph(graph, keep)
-                torch.save(reduced, os.path.join(day_out, name))
+                torch.save(reduced, out_path)
+                totals["bytes_out"] += os.path.getsize(out_path)
 
                 totals["files"] += 1
                 totals["edges_in"] += stats["edges_in"]
@@ -402,10 +398,8 @@ def run(args) -> Dict:
                 nodes_before |= set(graph.nodes())
                 nodes_after |= set(reduced.nodes())
                 trimmed_nodes |= removed_nodes
-                for k in loggc_totals:
-                    loggc_totals[k] += stats.get(k, 0)
-                nm_totals["merged_edges"] += stats.get("merged_edges", 0)
-                nm_totals["windows_with_merges"] += int(stats.get("merged_edges", 0) > 0)
+                accumulate_stats(technique_totals, stats)
+                technique_totals["windows_with_removals"] += int(stats["edges_kept"] < stats["edges_in"])
 
         split2nodes[split] = nodes_after
         removed_ids = sorted(nodes_before - nodes_after)
@@ -424,16 +418,15 @@ def run(args) -> Dict:
             "nodes_removed": len(removed_ids),
             "reduced": reduce_split,
             "seconds": round(time.time() - t_split, 3),
+            "technique_totals": technique_totals if reduce_split else {},
         }
         if args.technique == "loggc":
-            split_summary.update(loggc_totals)
             split_summary["nodes_trimmed_by_loggc"] = len(trimmed_nodes)
-        if args.technique == "nodemerge" and reduce_split:
-            split_summary.update(nm_totals)
         summary["splits"][split] = split_summary
         log(
             f"{split}: {totals['files']} files, edges {totals['edges_in']} -> {totals['edges_kept']} "
-            f"({split_summary['reduction_pct']:.2f}% removed), nodes {len(nodes_before)} -> {len(nodes_after)}"
+            f"({split_summary['reduction_pct']:.2f}% removed), bytes {totals['bytes_in']} -> {totals['bytes_out']}, "
+            f"nodes {len(nodes_before)} -> {len(nodes_after)}"
         )
 
     # Construction side outputs, recomputed for the reduced graphs (build_default_graphs.py:126-175).
@@ -475,13 +468,11 @@ def parse_args(argv=None):
     p.add_argument("--copy_splits", nargs="*", default=[], choices=SPLITS,
                    help="splits copied unreduced into the output (e.g. test for the train/val-only config)")
     p.add_argument("--nm_initial_stage_s", type=float, default=2.0,
-                   help="nodemerge: initial stage after a process start, seconds (paper: 2 s)")
+                   help="nodemerge: initial stage after a process start, seconds (FAuST Algorithm 2: k = 2 s)")
     p.add_argument("--nm_min_support", type=int, default=3,
-                   help="nodemerge: minimum number of process instances sharing a template")
-    p.add_argument("--nm_min_utilization", type=float, default=0.0,
-                   help="nodemerge: FP-tree utilisation-ratio pruning threshold (paper Eq. 2); 0 = off")
+                   help="nodemerge: rows a file set must appear in to be a template (FAuST: more than 2)")
     p.add_argument("--node_paths", default=None,
-                   help="nodemerge: node_to_paths.pkl (default: source hash dir, then $PIDS_LABEL_CACHE_DIR)")
+                   help="nodemerge/logapprox/winnower: node_to_paths.pkl (default: source hash dir, then $PIDS_LABEL_CACHE_DIR)")
     p.add_argument("--raw_dir", default="/data/", help="Raw DARPA CDM JSON directory (loggc only)")
     p.add_argument("--database_host", default="postgres")
     p.add_argument("--database_user", default="postgres")

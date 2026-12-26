@@ -37,6 +37,7 @@ dependencies = [
   "gdown==5.2.0",
   "wget==3.2",
   "torch-geometric==2.5.3",
+  "rapidfuzz>=3.13.0",
 ]
 
 # torch and the compiled PyG extensions come from a hardware-specific wheel index.
@@ -131,12 +132,12 @@ packages = ["pidsmaker"]
 line-length = 100
 indent-width = 4
 lint.select = ["W", "I001"]
+lint.isort.known-first-party = ["pidsmaker"]
+lint.isort.known-third-party = ["wandb", "torch", "numpy"]
+lint.isort.section-order = ["future", "standard-library", "third-party", "first-party", "local-folder"]
 exclude = [
     ".svg",
     ".ipynb",
     ".json",
     ".csv"
 ]
-lint.isort.known-first-party = ["pidsmaker"]
-lint.isort.known-third-party = ["wandb", "torch", "numpy"]
-lint.isort.section-order = ["future", "standard-library", "third-party", "first-party", "local-folder"]

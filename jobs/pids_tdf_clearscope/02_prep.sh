@@ -16,10 +16,11 @@
 #   task 5 : KAIROS  fused base (transformation -> feat_inference on 01's construction)
 #   task 6 : KAIROS  NodeMerge on train+val+test -> kairos_nm_all          (config nm_base, nm_tdf_all)
 #   task 7 : KAIROS  NodeMerge on train+val only, test copied raw -> kairos_nm_trainval (nm_tdf_trainval)
-# CPR = FAuST REDUNDANT_IO port, NodeMerge = Tang et al. CCS'18 (both reduction/faust_filters.py),
+# CPR = FAuST REDUNDANT_IO port, NodeMerge = FAuST Appendix A per window (both reduction/faust_filters.py),
 # applied to the unfused construction graphs of 01 by scripts/reduce_graphs_faust.py; the rest of
 # the pipeline then runs on the reduced graphs. NodeMerge reads the node path table from
-# $PIDS_LABEL_CACHE_DIR (common.sh) and writes nodemerge_templates.json next to the summary.
+# $PIDS_LABEL_CACHE_DIR (common.sh). The existing nm_* roots were made with the earlier paper-based
+# NodeMerge (learned over days, nodemerge_templates.json), before the FAuST port of 2026-12-24.
 #   sbatch --array=0-5 02_prep.sh        sbatch --array=6-7 02_prep.sh
 
 source /depot/antoniob/data/lin1736/tpr/jobs/pids_tdf_clearscope/common.sh

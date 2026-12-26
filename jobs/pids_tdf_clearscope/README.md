@@ -143,12 +143,13 @@ scale is the problem, gr_tdf_perm whether the TDF's content matters or only the 
 marker, gr_tdf_concat whether EULER's additive integration recovers the loss. Every run also records
 the learned frequencies of the cosine time encoder in `run.json` (`training.time_encoder_slopes`).
 
-NodeMerge (Tang et al., CCS'18) is implemented from the paper in `reduction/faust_filters.py`:
-templates = closed frequent sets of read-only files an application reads in the 2 s after a
-process start (CLONE edge), learned on train+val with support >= 3, applied by dropping the
-matched reads and keeping the earliest one. `scripts/reduce_graphs_faust.py --technique nodemerge`
-writes `nodemerge_templates.json` (templates, matches, statistics, a support sweep) next to
-`reduction_summary.json` in the prep root. A file is read-only until its first write.
+The nm family (`nm_base`, `nm_tdf_all`, `nm_tdf_trainval`, prep roots `nm_all`, `nm_trainval`) was
+produced with the paper-based NodeMerge of Tang et al. (CCS'18) that `reduction/faust_filters.py`
+held before the port of the FAuST filters (2026-12-24): templates learned on train+val over all
+days, applied by dropping the matched reads and keeping the earliest one, with
+`nodemerge_templates.json` written next to `reduction_summary.json`. The current `--technique
+nodemerge` follows FAuST's Appendix A per window and writes no templates file, so those roots
+and results predate it and are not reproducible with the current code.
 
 Commands are the paper's (`kairos` / `kairos_kde_diff`: hid/out 256; `orthrus_non_snooped_edge_ts` /
 `orthrus_kde_diff`: hid/out 64; dropout 0.3, lr 1e-4, 12 epochs, emb 128, 1-minute windows),
