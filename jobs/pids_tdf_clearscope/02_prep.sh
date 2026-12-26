@@ -49,7 +49,7 @@ else
     if [ -z "$(find "$out/construction" -name reduction_summary.json 2>/dev/null | head -1)" ]; then
         if [ "$v" = all ]; then SPL="--splits train val test"; else SPL="--splits train val --copy_splits test"; fi
         python scripts/reduce_graphs_faust.py $DATASET --technique $tech \
-            --artifacts_dir $(unfused_root $det) --output_dir $out $SPL
+            --artifacts_dir $(unfused_root $det) --output_dir $out $SPL --epoch_events 0
     else
         echo "[skip] $tech output exists: $out"
     fi

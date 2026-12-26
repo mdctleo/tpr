@@ -112,7 +112,7 @@ logapprox and winnower, `node_to_paths.pkl` (`--node_paths`, else the source has
 `split2nodes.pkl`, `removed_nodes_<split>.pt`, `done.txt`, a `node_id_to_path/` copy for the three
 path-based techniques, and `reduction_summary.json` with per split `files`, `edges_in`, `edges_kept`,
 `reduction_pct`, `bytes_in`, `bytes_out`, `nodes_*`, `removed_per_etype`, `technique_totals` (the
-filter's integer counters summed over windows plus `windows_with_removals`), and top-level `params`
+filter's integer counters summed over epochs plus `epochs_with_removals`), and top-level `params`
 (nodemerge parameters) and `node_paths_source`. A technique that would empty a window aborts the run.
 
 ## Control and data flow

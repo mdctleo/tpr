@@ -724,10 +724,11 @@ def test_driver_end_to_end(tmp_path, driver_scenario, technique):
     os.makedirs(root)
     hdir, np_pkl = build_root(root, edges_by_day, paths)
     argv = [DATASET, "--technique", technique, "--artifacts_dir", root, "--output_dir", out,
-            "--splits", "train", "--copy_splits", "test", "--node_paths", np_pkl]
+            "--splits", "train", "--copy_splits", "test", "--node_paths", np_pkl, "--epoch_events", "0"]
     run(parse_args(argv))
     summ = json.load(open(find_one(out, "reduction_summary.json")))
     assert summ["technique"] == technique
+    assert summ["epoch_events"] == 0 and summ["allow_empty_windows"] is False
     tr = summ["splits"]["train"]
     for key in ("edges_in", "edges_kept", "reduction_pct", "bytes_in", "bytes_out"):
         assert key in tr
@@ -783,3 +784,274 @@ def test_removed_symbols_gone():
 def test_readme_states_nm_family_predates_port():
     text = open(os.path.join(REPO, "jobs", "pids_tdf_clearscope", "README.md")).read()
     assert "predate" in text and "nm family" in text
+
+
+# --------------------------------------------------------------------------------------------
+# Event-batch epochs and the empty-window flag (docs/features/2026-12-26-reduction-baselines-launcher.md)
+# --------------------------------------------------------------------------------------------
+
+def edge_rows(graph):
+    """[(u, v, label, time)] in graph.edges(keys=True) order."""
+    return [(u, v, a["label"], a["time"]) for u, v, _, a in graph.edges(data=True, keys=True)]
+
+
+def out_windows(out_root, day):
+    nx_dir = os.path.join(os.path.dirname(find_one(out_root, "reduction_summary.json")), "nx", day)
+    return {n: torch.load(os.path.join(nx_dir, n), weights_only=False) for n in sorted(os.listdir(nx_dir))}
+
+
+def run_driver(tmp_root, edges_by_day, paths, technique, extra):
+    from scripts.reduce_graphs_faust import parse_args, run
+    src = os.path.join(tmp_root, "src"); out = os.path.join(tmp_root, "out")
+    os.makedirs(src)
+    build_root(src, edges_by_day, paths)
+    argv = [DATASET, "--technique", technique, "--artifacts_dir", src, "--output_dir", out,
+            "--splits", "train", "--node_paths", os.path.join(src, "node_to_paths.pkl")] + extra
+    run(parse_args(argv))
+    return src, out, json.load(open(find_one(out, "reduction_summary.json")))
+
+
+def three_window_day():
+    """One train day, three 60 s windows, repeats of the same keys across windows so that CPR and
+    the other filters make cross-window decisions; a timestamp tie across the window boundary."""
+    paths = {1: {"path": "/bin/app", "type": "subject"}, 2: {"path": "/bin/app", "type": "subject"},
+             3: {"path": "/bin/other", "type": "subject"},
+             10: {"path": "/usr/lib/libc.so.6", "type": "file"}, 11: {"path": "/usr/lib/libm.so.6", "type": "file"},
+             12: {"path": "/tmp/out", "type": "file"}, 13: {"path": "/bin/app", "type": "file"},
+             20: {"path": "1.1.1.1:1->2.2.2.2:80", "type": "netflow"}}
+    ev = []
+    for w in range(3):
+        b = w * WIN
+        ev += [(10, 1, "EVENT_READ", b + 1 * SEC), (10, 1, "EVENT_READ", b + 2 * SEC),
+               (11, 1, "EVENT_READ", b + 3 * SEC), (1, 12, "EVENT_WRITE", b + 4 * SEC),
+               (1, 12, "EVENT_WRITE", b + 5 * SEC), (10, 2, "EVENT_OPEN", b + 6 * SEC),
+               (10, 2, "EVENT_OPEN", b + 7 * SEC), (20, 1, "EVENT_RECVFROM", b + 8 * SEC),
+               (1, 20, "EVENT_CONNECT", b + 9 * SEC), (10, 3, "EVENT_READ", b + 59 * SEC)]
+        if w == 0:
+            ev += [(1, 2, "EVENT_CLONE", b + 10 * SEC), (13, 2, "EVENT_EXECUTE", b + 10 * SEC + 1),
+                   (13, 3, "EVENT_EXECUTE", b + 11 * SEC)]
+    ev.append((12, 3, "EVENT_READ", WIN))           # first event of window 2 shares t with nothing
+    ev.append((10, 3, "EVENT_READ", 2 * WIN - 1))   # last event of window 2 ...
+    ev.append((11, 3, "EVENT_READ", 2 * WIN))       # ... and window 3 starts at the boundary
+    train_day = DATASET_DEFAULT_CONFIG[DATASET]["train_files"][0]
+    return {train_day: ev}, paths, train_day
+
+
+def concat_cpr_batches(windows, n_events):
+    """Oracle for requirement 3 with cpr: the day's edges of all files in time order (file order on
+    ties), cut every n_events rows, cpr() per batch; returns the kept (u, v, label, time) multiset."""
+    rows = []
+    for name in sorted(windows):
+        g = windows[name]
+        rs = edge_rows(g)
+        rs_sorted = sorted(range(len(rs)), key=lambda i: rs[i][3])
+        rows += [(rs[i], g.nodes[rs[i][0]]["node_type"], g.nodes[rs[i][1]]["node_type"]) for i in rs_sorted]
+    order = sorted(range(len(rows)), key=lambda i: rows[i][0][3])  # stable
+    rows = [rows[i] for i in order]
+    kept = []
+    step = n_events if n_events > 0 else len(rows)
+    for lo in range(0, len(rows), step):
+        batch = rows[lo:lo + step]
+        w = F.WindowEdges(
+            src=np.array([int(r[0][0]) for r in batch]), dst=np.array([int(r[0][1]) for r in batch]),
+            etype=np.array([et(r[0][2]) for r in batch]), t=np.array([r[0][3] for r in batch]),
+            src_ntype=np.array([ntype2id[r[1]] - 1 for r in batch]), dst_ntype=np.array([ntype2id[r[2]] - 1 for r in batch]),
+            t_start=batch[0][0][3], t_end=batch[-1][0][3])
+        keep, _ = F.cpr(w)
+        kept += [r[0] for r, k in zip(batch, keep) if k]
+    return sorted(kept)
+
+
+@pytest.mark.parametrize("technique", ["cpr", "nodemerge", "pcar", "logapprox", "winnower", "dpr_fd", "dpr_sd"])
+def test_epoch_zero_equals_reduce_window(tmp_path, technique):
+    """Requirements 2 and 6: --epoch_events 0 writes exactly what reduce_window() decides per file."""
+    from scripts.reduce_graphs_faust import reduce_window
+    edges_by_day, paths, day = three_window_day()
+    src, out, summ = run_driver(str(tmp_path), edges_by_day, paths, technique, ["--epoch_events", "0"])
+    src_nx = os.path.join(src, "construction", DATASET, "construction", "h1", "nx", day)
+    node_paths = {int(k): v for k, v in torch.load(os.path.join(src, "node_to_paths.pkl"), weights_only=False).items()}
+    outs = out_windows(out, day)
+    assert sorted(outs) == sorted(os.listdir(src_nx))
+    n_files = 0
+    for name, g_out in outs.items():
+        g_in = torch.load(os.path.join(src_nx, name), weights_only=False)
+        keep, _, _ = reduce_window(g_in, name, technique, None, node_paths,
+                                   {"initial_stage_ns": 2 * SEC, "min_support": 3} if technique == "nodemerge" else None)
+        expected = [r for r, k in zip(edge_rows(g_in), keep) if k]
+        # masked_graph rebuilds the MultiDiGraph, so edge iteration follows networkx adjacency
+        # order (as before the change): compare as multisets
+        assert sorted(edge_rows(g_out)) == sorted(expected), name
+        n_files += 1
+    tr = summ["splits"]["train"]
+    assert tr["epochs"] == n_files == tr["files"] == 3 and tr["empty_windows"] == 0
+
+
+@pytest.mark.parametrize("n_events", [1, 7, 10, 23, 100000])
+def test_epoch_batches_match_concatenated_cpr(tmp_path, n_events):
+    """Requirement 3: with --epoch_events N the kept edges equal cpr() on the day's time-sorted
+    stream cut every N rows, and every file keeps its edge order and attributes."""
+    edges_by_day, paths, day = three_window_day()
+    src, out, summ = run_driver(str(tmp_path), edges_by_day, paths, "cpr",
+                                ["--epoch_events", str(n_events), "--allow_empty_windows"])
+    src_nx = os.path.join(src, "construction", DATASET, "construction", "h1", "nx", day)
+    ins = {n: torch.load(os.path.join(src_nx, n), weights_only=False) for n in os.listdir(src_nx)}
+    outs = out_windows(out, day)
+    kept = []
+    for name, g_out in outs.items():
+        rows_in, rows_out = edge_rows(ins[name]), edge_rows(g_out)
+        from collections import Counter
+        assert not (Counter(rows_out) - Counter(rows_in)), name   # every kept edge is an input edge, attributes intact
+        kept += rows_out
+        for n_id, attr in g_out.nodes(data=True):
+            assert attr == ins[name].nodes[n_id]
+    assert sorted(kept) == concat_cpr_batches(ins, n_events)
+    tr = summ["splits"]["train"]
+    n_rows = sum(g.number_of_edges() for g in ins.values())
+    assert tr["epochs"] == (-(-n_rows // n_events))
+    assert tr["edges_in"] == n_rows and tr["edges_kept"] == len(kept)
+
+
+def test_epoch_batches_never_cross_a_day(tmp_path):
+    """Requirement 1: the batch counter restarts per day (two days, N larger than one day)."""
+    edges_by_day, paths, day = three_window_day()
+    cfg = DATASET_DEFAULT_CONFIG[DATASET]
+    day2 = cfg["train_files"][1]
+    edges_by_day[day2] = list(edges_by_day[day])
+    n_rows = len(edges_by_day[day])
+    _, _, summ = run_driver(str(tmp_path), edges_by_day, paths, "cpr",
+                            ["--epoch_events", str(n_rows + 5), "--allow_empty_windows"])
+    tr = summ["splits"]["train"]
+    assert tr["epochs"] == 2 and tr["files"] == 6
+    # per day the same decisions: the kept count doubles
+    _, _, one = run_driver(str(tmp_path / "one"), {day: edges_by_day[day]}, paths, "cpr",
+                           ["--epoch_events", str(n_rows + 5), "--allow_empty_windows"])
+    assert tr["edges_kept"] == 2 * one["splits"]["train"]["edges_kept"]
+
+
+def test_empty_window_abort_and_flag(tmp_path):
+    """Requirement 4: a file emptied by the technique aborts without the flag and is written
+    empty and counted with it. Window 2 holds only a repeat of window 1's key under cpr."""
+    paths = {1: {"path": "/bin/app", "type": "subject"}, 10: {"path": "/etc/passwd", "type": "file"}}
+    day = DATASET_DEFAULT_CONFIG[DATASET]["train_files"][0]
+    ev = [(10, 1, "EVENT_READ", 1 * SEC), (10, 1, "EVENT_READ", WIN + 1 * SEC), (10, 1, "EVENT_READ", 2 * WIN + 1 * SEC)]
+    with pytest.raises(RuntimeError, match="empty"):
+        run_driver(str(tmp_path / "abort"), {day: ev}, paths, "cpr", ["--epoch_events", "100000"])
+    assert not os.path.exists(os.path.join(str(tmp_path / "abort"), "out", "construction", DATASET,
+                                           "construction", "h1", "reduction_summary.json"))
+    src, out, summ = run_driver(str(tmp_path / "flag"), {day: ev}, paths, "cpr",
+                                ["--epoch_events", "100000", "--allow_empty_windows"])
+    outs = out_windows(out, day)
+    sizes = [g.number_of_edges() for _, g in sorted(outs.items())]
+    assert sizes == [1, 0, 0]
+    tr = summ["splits"]["train"]
+    assert tr["empty_windows"] == 2 and tr["files"] == 3 and tr["edges_kept"] == 1
+    assert summ["allow_empty_windows"] is True and summ["total"]["empty_windows"] == 2
+    # per window (N=0) nothing is emptied: every window keeps its first read
+    _, _, s0 = run_driver(str(tmp_path / "zero"), {day: ev}, paths, "cpr", ["--epoch_events", "0"])
+    assert s0["splits"]["train"]["empty_windows"] == 0 and s0["splits"]["train"]["edges_kept"] == 3
+
+
+def test_summary_fields_and_total(tmp_path):
+    """Requirement 5: new per-split fields and the total block over the reduced splits."""
+    edges_by_day, paths, day = three_window_day()
+    cfg = DATASET_DEFAULT_CONFIG[DATASET]
+    edges_by_day[cfg["val_files"][0]] = list(edges_by_day[day])
+    from scripts.reduce_graphs_faust import parse_args, run
+    src = str(tmp_path / "src"); out = str(tmp_path / "out")
+    os.makedirs(src)
+    build_root(src, edges_by_day, paths)
+    run(parse_args([DATASET, "--technique", "pcar", "--artifacts_dir", src, "--output_dir", out,
+                    "--splits", "train", "val", "--epoch_events", "10", "--allow_empty_windows"]))
+    summ = json.load(open(find_one(out, "reduction_summary.json")))
+    assert summ["epoch_events"] == 10 and summ["allow_empty_windows"] is True
+    for sp in ("train", "val"):
+        b = summ["splits"][sp]
+        for k in ("epochs", "empty_windows", "nodes_reduction_pct", "bytes_reduction_pct", "edges_in", "edges_kept",
+                  "reduction_pct", "bytes_in", "bytes_out", "nodes_before", "nodes_after", "nodes_removed", "seconds"):
+            assert k in b, (sp, k)
+        assert abs(b["bytes_reduction_pct"] - 100.0 * (b["bytes_in"] - b["bytes_out"]) / b["bytes_in"]) < 1e-9
+        assert abs(b["nodes_reduction_pct"] - 100.0 * b["nodes_removed"] / b["nodes_before"]) < 1e-9
+        assert "epochs_with_removals" in b["technique_totals"] and "windows_with_removals" not in b["technique_totals"]
+    tot = summ["total"]
+    assert tot["splits"] == ["train", "val"]
+    for k in ("files", "epochs", "empty_windows", "edges_in", "edges_kept", "bytes_in", "bytes_out"):
+        assert tot[k] == summ["splits"]["train"][k] + summ["splits"]["val"][k], k
+    assert tot["edges_removed"] == tot["edges_in"] - tot["edges_kept"]
+    assert abs(tot["reduction_pct"] - 100.0 * tot["edges_removed"] / tot["edges_in"]) < 1e-9
+    # the same nodes appear on both days, so the union is one day's node set
+    assert tot["nodes_before"] == summ["splits"]["train"]["nodes_before"]
+    assert tot["nodes_removed"] == tot["nodes_before"] - tot["nodes_after"]
+    assert abs(tot["bytes_reduction_pct"] - 100.0 * (tot["bytes_in"] - tot["bytes_out"]) / tot["bytes_in"]) < 1e-9
+    assert tot["seconds"] >= 0
+
+
+def test_epoch_flag_validation():
+    from scripts.reduce_graphs_faust import parse_args, run
+    a = parse_args([DATASET, "--technique", "cpr"])
+    assert a.epoch_events == 100000 and a.allow_empty_windows is False
+    with pytest.raises(ValueError, match="epoch_events"):
+        run(parse_args([DATASET, "--technique", "cpr", "--epoch_events", "-1", "--artifacts_dir", "/nonexistent"]))
+
+
+def test_02_prep_passes_epoch_zero():
+    """Requirement 7."""
+    text = open(os.path.join(REPO, "jobs", "pids_tdf_clearscope", "02_prep.sh")).read()
+    line = [l for l in text.splitlines() if "reduce_graphs_faust.py" in l or "--epoch_events" in l]
+    assert any("--epoch_events 0" in l for l in line), line
+
+
+def test_reduction_launcher(tmp_path):
+    """Requirement 8: task decode, dataset guard, shebang, absolute source, skip and clean branches,
+    exact driver arguments (python replaced by a recording stub on PATH)."""
+    jobs = os.path.join(REPO, "jobs", "reduction")
+    launcher = os.path.join(jobs, "01_reduce.sh")
+    assert open(launcher).readline().rstrip() == "#!/bin/bash -l"
+    text = open(launcher).read()
+    assert "/depot/antoniob/data/lin1736/tpr/jobs/reduction}/common.sh" in text and "$0" not in text
+    for f in ("common.sh", "01_reduce.sh"):
+        subprocess.run(["bash", "-n", os.path.join(jobs, f)], check=True)
+    pids = str(tmp_path / "pids")
+    os.makedirs(os.path.join(pids, "tdf_exp", "prep", "kairos_unfused"))
+    env = {**os.environ, "PIDS": pids, "RED_JOBS": jobs}
+    # decode for every task
+    dec = subprocess.run(["bash", "-c", f"source {jobs}/common.sh; for i in 0 1 2 3 4 5 6; do decode_task $i; echo $TECH $OUT; done; "
+                          "decode_task 7 && echo BAD; unfused_root THEIA_E3 && echo BAD2; exit 0"],
+                         env=env, capture_output=True, text=True)
+    lines = dec.stdout.strip().splitlines()
+    assert lines == [f"{t} {pids}/red_exp/CLEARSCOPE_E3/{t}" for t in
+                     ("cpr", "nodemerge", "pcar", "logapprox", "winnower", "dpr_fd", "dpr_sd")], dec.stdout
+    assert "BAD" not in dec.stdout and "no unfused construction root for THEIA_E3" in dec.stderr
+    # stub python that records its arguments
+    # the launcher's activate_env puts $PIDS/.venv/bin first on PATH, so the stub lives there
+    stub = tmp_path / "pids" / ".venv" / "bin"; stub.mkdir(parents=True)
+    rec = tmp_path / "args.txt"
+    (stub / "python").write_text("#!/bin/bash\necho \"$@\" > " + str(rec) + "\necho PWD=$PWD >> " + str(rec) + "\nexit 0\n")
+    os.chmod(stub / "python", 0o755)
+    env2 = {**env, "SLURM_ARRAY_TASK_ID": "3"}
+    r = subprocess.run(["bash", launcher], env=env2, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    args = rec.read_text().splitlines()
+    assert args[0] == (f"scripts/reduce_graphs_faust.py CLEARSCOPE_E3 --technique logapprox --artifacts_dir "
+                       f"{pids}/tdf_exp/prep/kairos_unfused --output_dir {pids}/red_exp/CLEARSCOPE_E3/logapprox "
+                       f"--splits train val test --epoch_events 100000 --allow_empty_windows"), args
+    assert args[1] == f"PWD={pids}"
+    assert "technique=logapprox" in r.stdout
+    # skip branch: an existing summary under the output root
+    sm = os.path.join(pids, "red_exp", "CLEARSCOPE_E3", "logapprox", "construction", "CLEARSCOPE_E3", "construction", "h1")
+    os.makedirs(sm)
+    open(os.path.join(sm, "reduction_summary.json"), "w").write("{}")
+    rec.unlink()
+    r = subprocess.run(["bash", launcher], env=env2, capture_output=True, text=True)
+    assert r.returncode == 0 and "[skip] logapprox" in r.stdout and not rec.exists()
+    # clean branch: output without a summary (a preempted task) is removed before the driver runs
+    os.unlink(os.path.join(sm, "reduction_summary.json"))
+    partial = os.path.join(sm, "nx", "graph_1")
+    os.makedirs(partial)
+    open(os.path.join(partial, "w1"), "w").write("x")
+    r = subprocess.run(["bash", launcher], env=env2, capture_output=True, text=True)
+    assert r.returncode == 0 and "[clean] logapprox" in r.stdout, r.stdout + r.stderr
+    assert not os.path.exists(os.path.join(pids, "red_exp", "CLEARSCOPE_E3", "logapprox")) and rec.exists()
+    rec.unlink()
+    # unknown dataset fails before anything runs
+    r = subprocess.run(["bash", launcher], env={**env2, "RED_DATASET": "THEIA_E3"}, capture_output=True, text=True)
+    assert r.returncode != 0 and "no unfused construction root" in r.stderr and not rec.exists()

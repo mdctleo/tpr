@@ -2,8 +2,14 @@
 """
 Apply one of the eight FAuST log-reduction techniques (cpr, loggc, nodemerge, pcar, logapprox,
 winnower, dpr_fd, dpr_sd, all in reduction/faust_filters.py) to PIDSMaker's construction-stage
-window graphs and write the reduced graphs to a sibling artifacts root. One window is one FAuST
-epoch: every technique resets its state per window.
+window graphs and write the reduced graphs to a sibling artifacts root. Every technique resets its
+state per epoch. An epoch is a batch of --epoch_events consecutive events of a day (default
+100,000, FAuST's offline analysis setting behind its Figure 3. Its shipped config says 50,000 and
+its online daemon closes an epoch after 300 s). The day's 60 s window files are concatenated in time
+order, cut every N events, filtered, and the kept edges are written back into their own files, so
+the output keeps PIDSMaker's window layout. On CLEARSCOPE_E3 a window holds about 4,000 events, so
+one epoch spans about 25 windows. --epoch_events 0 makes every window file its own epoch (the recipe
+of the Clearscope TDF prep roots, jobs/pids_tdf_clearscope/02_prep.sh).
 
 Input  (read-only): <artifacts_dir>/construction/<DATASET>/construction/<hash>/
                     (most recently modified <hash>): nx/graph_<day>/<window> MultiDiGraphs,
@@ -41,8 +47,14 @@ Appendix A, Algorithm 2) and has no learning pass over days.
 (default /data/, where the database loaders expect it). The recovered exit/unlink table is
 cached as liveness.pt in the output hash dir. cpr, pcar, dpr_fd and dpr_sd need neither.
 
-reduction_summary.json reports per split the edges in and kept, the bytes of the source and
-written window files, and the technique's own counters summed over its windows.
+reduction_summary.json reports per split the nodes, edges and bytes of the source and written
+window files before and after (with percentages), the epochs, the windows left empty, and the
+technique's own counters summed over its epochs. The "total" block sums the reduced splits.
+
+A window whose edges are all removed aborts the run, because PIDSMaker's later stages cannot read
+an empty window. --allow_empty_windows (size measurements, jobs/reduction/) writes it as an empty
+graph and counts it in empty_windows instead. With --epoch_events > 0 such windows are expected: a
+60 s file whose events are all repeats of keys first seen earlier in the batch keeps nothing.
 
 Run this right after the construction run whose graphs you want reduced: the latest-modified
 hash dir is picked, and reduction_summary.json records which one it was.
@@ -140,10 +152,10 @@ def window_from_graph(graph: nx.MultiDiGraph, file_name: str) -> Tuple[WindowEdg
     return window, order
 
 
-def reduce_window(graph: nx.MultiDiGraph, file_name: str, technique: str, liveness=None,
-                  node_paths=None, nm_params=None) -> Tuple[np.ndarray, set, Dict]:
-    """Keep-mask over graph.edges(keys=True) in iteration order, LogGC-removed nodes, stats."""
-    window, order = window_from_graph(graph, file_name)
+def apply_technique(window: WindowEdges, technique: str, liveness=None, node_paths=None,
+                    nm_params=None) -> Tuple[np.ndarray, set, Dict]:
+    """Run one technique on one epoch: keep mask over the epoch's rows (time order), the nodes
+    LogGC removed, and the technique's stats."""
     removed_nodes = set()
     if technique == "cpr":
         keep_sorted, stats = cpr(window)
@@ -163,9 +175,81 @@ def reduce_window(graph: nx.MultiDiGraph, file_name: str, technique: str, livene
         keep_sorted, stats = dpr_sd(window)
     else:
         raise ValueError(f"unknown technique {technique}")
+    return keep_sorted, removed_nodes, stats
+
+
+def reduce_window(graph: nx.MultiDiGraph, file_name: str, technique: str, liveness=None,
+                  node_paths=None, nm_params=None) -> Tuple[np.ndarray, set, Dict]:
+    """One window file as one epoch (--epoch_events 0). Keep-mask over graph.edges(keys=True) in
+    iteration order, LogGC-removed nodes, stats."""
+    window, order = window_from_graph(graph, file_name)
+    keep_sorted, removed_nodes, stats = apply_technique(window, technique, liveness, node_paths, nm_params)
     keep = np.empty_like(keep_sorted)
     keep[order] = keep_sorted
     return keep, removed_nodes, stats
+
+
+class DayEdges:
+    """The time-sorted edge rows of every window file of one day, concatenated in file order, with
+    the bookkeeping to hand each file its keep mask back.
+
+    file_slices[i] = (lo, hi): rows of file i in the concatenated arrays (each file's rows are in
+    its own time order). orders[i]: permutation from that file's sorted rows to graph.edges order.
+    bounds[i]: (t_start, t_end) parsed from the file name. perm: stable time order over the whole
+    day (identity when the files do not share timestamps at their boundaries)."""
+
+    def __init__(self):
+        self.parts = []
+        self.file_slices = []
+        self.orders = []
+        self.bounds = []
+        self.n = 0
+
+    def add(self, window: WindowEdges, order: np.ndarray) -> None:
+        self.parts.append(window)
+        self.file_slices.append((self.n, self.n + len(window)))
+        self.orders.append(order)
+        self.bounds.append((window.t_start, window.t_end))
+        self.n += len(window)
+
+    def finish(self) -> None:
+        cat = lambda f: np.concatenate([f(w) for w in self.parts]) if self.parts else np.empty(0, dtype=np.int64)
+        self.src = cat(lambda w: w.src)
+        self.dst = cat(lambda w: w.dst)
+        self.etype = cat(lambda w: w.etype)
+        self.t = cat(lambda w: w.t)
+        self.src_ntype = cat(lambda w: w.src_ntype)
+        self.dst_ntype = cat(lambda w: w.dst_ntype)
+        # files are consecutive in time, so this only orders ties across a file boundary (file
+        # order kept: stable sort)
+        self.perm = np.argsort(self.t, kind="stable")
+        self.parts = []
+
+    def epoch(self, rows: np.ndarray, t_start: int, t_end: int) -> WindowEdges:
+        return WindowEdges(src=self.src[rows], dst=self.dst[rows], etype=self.etype[rows], t=self.t[rows],
+                           src_ntype=self.src_ntype[rows], dst_ntype=self.dst_ntype[rows],
+                           t_start=int(t_start), t_end=int(t_end))
+
+    def iter_epochs(self, n_events: int):
+        """Yield (rows, t_start, t_end): one epoch per file when n_events == 0 (bounds from the file
+        name), else batches of n_events rows of the day in time order (the last one shorter,
+        bounds = first and last event time), as FAuST's offline analysis batches the log."""
+        if n_events == 0:
+            for (lo, hi), (ts, te) in zip(self.file_slices, self.bounds):
+                yield np.arange(lo, hi), ts, te
+            return
+        for lo in range(0, self.n, n_events):
+            rows = self.perm[lo:lo + n_events]
+            yield rows, self.t[rows[0]], self.t[rows[-1]]
+
+    def file_keep(self, i: int, keep_rows: np.ndarray) -> np.ndarray:
+        """Keep mask of file i in graph.edges(keys=True) order from the day-level mask
+        (indexed by concatenated row)."""
+        lo, hi = self.file_slices[i]
+        keep_sorted = keep_rows[lo:hi]
+        keep = np.empty_like(keep_sorted)
+        keep[self.orders[i]] = keep_sorted
+        return keep
 
 
 def accumulate_stats(totals: Dict, stats: Dict) -> None:
@@ -207,26 +291,6 @@ def chronological_days(days: Dict[str, list], splits) -> list:
     """(split, day) for the given splits in day order (CLEARSCOPE's val day precedes its train days)."""
     items = [(s, d) for s in splits for d in days[s]]
     return sorted(items, key=lambda sd: _day_number(sd[1]))
-
-
-def iter_graphs(paths, n_threads: int = 4):
-    """Yield (path, graph) in order, loading up to 2*n_threads windows ahead."""
-    from collections import deque
-    from concurrent.futures import ThreadPoolExecutor
-
-    it = iter(paths)
-    with ThreadPoolExecutor(n_threads) as ex:
-        pending = deque()
-        for p in it:
-            pending.append((p, ex.submit(torch.load, p, weights_only=False)))
-            if len(pending) >= 2 * n_threads:
-                break
-        while pending:
-            p, fut = pending.popleft()
-            for nxt in it:
-                pending.append((nxt, ex.submit(torch.load, nxt, weights_only=False)))
-                break
-            yield p, fut.result()
 
 
 def load_node_paths(explicit: str, src_hash_dir: str, dataset: str) -> Tuple[Dict[int, dict], str]:
@@ -284,9 +348,32 @@ def load_or_build_liveness(dataset: str, args, cache_path: str) -> Tuple[Livenes
     return Liveness.from_dicts(table["process_exit"], table["file_unlink"]), table["metadata"]
 
 
+def total_block(splits: Dict[str, Dict], nodes_before: Dict[str, set], nodes_after: Dict[str, set],
+                reduced_splits) -> Dict:
+    """Sums over the reduced splits (the paper table: nodes, edges and bytes before and after).
+    Node counts are unions over the splits, since a node can appear in several."""
+    red = [s for s in reduced_splits if s in splits]
+    tot = {k: sum(splits[s][k] for s in red) for k in
+           ("files", "epochs", "empty_windows", "edges_in", "edges_kept", "bytes_in", "bytes_out", "seconds")}
+    nb = set().union(*[nodes_before[s] for s in red]) if red else set()
+    na = set().union(*[nodes_after[s] for s in red]) if red else set()
+    tot["seconds"] = round(tot["seconds"], 3)
+    tot["edges_removed"] = tot["edges_in"] - tot["edges_kept"]
+    tot["reduction_pct"] = 100.0 * tot["edges_removed"] / tot["edges_in"] if tot["edges_in"] else 0.0
+    tot["nodes_before"] = len(nb)
+    tot["nodes_after"] = len(na)
+    tot["nodes_removed"] = len(nb - na)
+    tot["nodes_reduction_pct"] = 100.0 * len(nb - na) / len(nb) if nb else 0.0
+    tot["bytes_reduction_pct"] = 100.0 * (tot["bytes_in"] - tot["bytes_out"]) / tot["bytes_in"] if tot["bytes_in"] else 0.0
+    tot["splits"] = red
+    return tot
+
+
 def run(args) -> Dict:
     if args.technique not in TECHNIQUES:
         raise ValueError(f"--technique must be one of {TECHNIQUES}")
+    if args.epoch_events < 0:
+        raise ValueError("--epoch_events must be >= 0 (0 = one epoch per window file)")
     artifacts_dir = os.path.abspath(args.artifacts_dir)
     output_dir = os.path.abspath(args.output_dir or f"{args.artifacts_dir.rstrip('/')}_{args.technique}")
     if output_dir == artifacts_dir:
@@ -339,6 +426,8 @@ def run(args) -> Dict:
         "source_hash_dir": src_hash_dir,
         "output_hash_dir": out_hash_dir,
         "params": nm_params or {},
+        "epoch_events": int(args.epoch_events),
+        "allow_empty_windows": bool(args.allow_empty_windows),
         "node_paths_source": node_paths_src,
         "splits": {},
         "liveness": liveness_meta,
@@ -346,16 +435,17 @@ def run(args) -> Dict:
     }
 
     split2nodes = {}
+    split_nodes_before: Dict[str, set] = {}
     summary["reduced_splits"] = list(args.splits)
     summary["copied_splits"] = list(args.copy_splits)
     for split in list(args.splits) + list(args.copy_splits):
         reduce_split = split in args.splits
         t_split = time.time()
-        totals = {"files": 0, "edges_in": 0, "edges_kept": 0, "bytes_in": 0, "bytes_out": 0,
-                  "removed_per_etype": {}}
+        totals = {"files": 0, "epochs": 0, "empty_windows": 0, "edges_in": 0, "edges_kept": 0,
+                  "bytes_in": 0, "bytes_out": 0, "removed_per_etype": {}}
         nodes_before, nodes_after = set(), set()
         trimmed_nodes = set()
-        technique_totals: Dict[str, int] = {"windows_with_removals": 0}
+        technique_totals: Dict[str, int] = {"epochs_with_removals": 0}
 
         for day in days[split]:
             day_in = os.path.join(src_nx, day)
@@ -364,13 +454,14 @@ def run(args) -> Dict:
                 continue
             day_out = os.path.join(out_nx, day)
             os.makedirs(day_out)
-            for name in sorted(os.listdir(day_in)):
-                src_path = os.path.join(day_in, name)
-                out_path = os.path.join(day_out, name)
-                graph = torch.load(src_path, weights_only=False)
-                totals["bytes_in"] += os.path.getsize(src_path)
-                if not reduce_split:
-                    # copied unreduced (e.g. the raw test split of the train/val-only CPR config)
+            names = sorted(os.listdir(day_in))
+            if not reduce_split:
+                # copied unreduced (e.g. the raw test split of the train/val-only CPR config)
+                for name in names:
+                    src_path = os.path.join(day_in, name)
+                    out_path = os.path.join(day_out, name)
+                    graph = torch.load(src_path, weights_only=False)
+                    totals["bytes_in"] += os.path.getsize(src_path)
                     shutil.copy2(src_path, out_path)
                     n_e = graph.number_of_edges()
                     totals["files"] += 1
@@ -379,27 +470,58 @@ def run(args) -> Dict:
                     totals["bytes_out"] += os.path.getsize(out_path)
                     nodes_before |= set(graph.nodes())
                     nodes_after |= set(graph.nodes())
-                    continue
-                keep, removed_nodes, stats = reduce_window(graph, name, args.technique, liveness,
-                                                           node_paths, nm_params)
-                if not keep.any():
-                    raise RuntimeError(
-                        f"{args.technique} would leave window {day}/{name} empty; aborting (downstream cannot handle empty windows)"
-                    )
-                reduced = masked_graph(graph, keep)
-                torch.save(reduced, out_path)
-                totals["bytes_out"] += os.path.getsize(out_path)
+                continue
 
-                totals["files"] += 1
+            # Pass 1: collect the time-sorted edge rows of every window file of the day.
+            day_edges = DayEdges()
+            n_in_per_file = []
+            for name in names:
+                src_path = os.path.join(day_in, name)
+                graph = torch.load(src_path, weights_only=False)
+                totals["bytes_in"] += os.path.getsize(src_path)
+                window, order = window_from_graph(graph, name)
+                day_edges.add(window, order)
+                n_in_per_file.append(len(window))
+                nodes_before |= set(graph.nodes())
+                del graph
+            day_edges.finish()
+
+            # Pass 2: one technique call per epoch (a window file, or a batch of --epoch_events
+            # rows of the day in time order), decisions scattered back to the concatenated rows.
+            keep_rows = np.zeros(day_edges.n, dtype=bool)
+            for rows, t_start, t_end in day_edges.iter_epochs(args.epoch_events):
+                epoch = day_edges.epoch(rows, t_start, t_end)
+                keep_sorted, removed_nodes, stats = apply_technique(
+                    epoch, args.technique, liveness, node_paths, nm_params)
+                keep_rows[rows] = keep_sorted
+                totals["epochs"] += 1
                 totals["edges_in"] += stats["edges_in"]
                 totals["edges_kept"] += stats["edges_kept"]
                 for et, c in stats["removed_per_etype"].items():
                     totals["removed_per_etype"][str(et)] = totals["removed_per_etype"].get(str(et), 0) + c
-                nodes_before |= set(graph.nodes())
-                nodes_after |= set(reduced.nodes())
                 trimmed_nodes |= removed_nodes
                 accumulate_stats(technique_totals, stats)
-                technique_totals["windows_with_removals"] += int(stats["edges_kept"] < stats["edges_in"])
+                technique_totals["epochs_with_removals"] += int(stats["edges_kept"] < stats["edges_in"])
+
+            # Pass 3: write every file with its kept edges in the original edge order.
+            for i, name in enumerate(names):
+                src_path = os.path.join(day_in, name)
+                out_path = os.path.join(day_out, name)
+                graph = torch.load(src_path, weights_only=False)
+                keep = day_edges.file_keep(i, keep_rows)
+                if n_in_per_file[i] > 0 and not keep.any():
+                    if not args.allow_empty_windows:
+                        raise RuntimeError(
+                            f"{args.technique} would leave window {day}/{name} empty; aborting (downstream cannot "
+                            f"handle empty windows; --allow_empty_windows writes it empty for a size measurement)"
+                        )
+                    totals["empty_windows"] += 1
+                reduced = masked_graph(graph, keep)
+                torch.save(reduced, out_path)
+                totals["bytes_out"] += os.path.getsize(out_path)
+                totals["files"] += 1
+                nodes_after |= set(reduced.nodes())
+            del day_edges, keep_rows
 
         split2nodes[split] = nodes_after
         removed_ids = sorted(nodes_before - nodes_after)
@@ -416,6 +538,10 @@ def run(args) -> Dict:
             "nodes_before": len(nodes_before),
             "nodes_after": len(nodes_after),
             "nodes_removed": len(removed_ids),
+            "nodes_reduction_pct": 100.0 * len(removed_ids) / len(nodes_before) if nodes_before else 0.0,
+            "bytes_reduction_pct": (
+                100.0 * (totals["bytes_in"] - totals["bytes_out"]) / totals["bytes_in"] if totals["bytes_in"] else 0.0
+            ),
             "reduced": reduce_split,
             "seconds": round(time.time() - t_split, 3),
             "technique_totals": technique_totals if reduce_split else {},
@@ -424,10 +550,13 @@ def run(args) -> Dict:
             split_summary["nodes_trimmed_by_loggc"] = len(trimmed_nodes)
         summary["splits"][split] = split_summary
         log(
-            f"{split}: {totals['files']} files, edges {totals['edges_in']} -> {totals['edges_kept']} "
-            f"({split_summary['reduction_pct']:.2f}% removed), bytes {totals['bytes_in']} -> {totals['bytes_out']}, "
-            f"nodes {len(nodes_before)} -> {len(nodes_after)}"
+            f"{split}: {totals['files']} files, {totals['epochs']} epochs, edges {totals['edges_in']} -> "
+            f"{totals['edges_kept']} ({split_summary['reduction_pct']:.2f}% removed), bytes {totals['bytes_in']} -> "
+            f"{totals['bytes_out']}, nodes {len(nodes_before)} -> {len(nodes_after)}, "
+            f"empty windows {totals['empty_windows']}"
         )
+        split_nodes_before[split] = nodes_before
+    summary["total"] = total_block(summary["splits"], split_nodes_before, split2nodes, args.splits)
 
     # Construction side outputs, recomputed for the reduced graphs (build_default_graphs.py:126-175).
     out_dicts = os.path.join(out_hash_dir, DICTS_DIR)
@@ -467,6 +596,13 @@ def parse_args(argv=None):
                    help="splits to reduce")
     p.add_argument("--copy_splits", nargs="*", default=[], choices=SPLITS,
                    help="splits copied unreduced into the output (e.g. test for the train/val-only config)")
+    p.add_argument("--epoch_events", type=int, default=100000,
+                   help="Events per filter epoch: a day's windows are concatenated in time order and cut "
+                        "every N events, as FAuST's offline analysis batches the log (paper runs: 100,000). "
+                        "0 = one epoch per 60 s window file (the recipe of the Clearscope TDF prep roots)")
+    p.add_argument("--allow_empty_windows", action="store_true",
+                   help="Write a window whose edges were all removed as an empty graph and count it, instead "
+                        "of aborting (size measurements only; PIDSMaker stages cannot read empty windows)")
     p.add_argument("--nm_initial_stage_s", type=float, default=2.0,
                    help="nodemerge: initial stage after a process start, seconds (FAuST Algorithm 2: k = 2 s)")
     p.add_argument("--nm_min_support", type=int, default=3,
