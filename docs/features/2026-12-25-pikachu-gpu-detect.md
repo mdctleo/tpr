@@ -133,5 +133,15 @@ untouched by the GPU launchers, `summary_gpu` written with `runs/` and `summary/
    sha256 is not a cross-backend check; the comparison does not use it.
 7. Info: `test_pikachu_run_defaults_to_cpu_backend` is a source grep; the verifier's own launcher run
    covered the behaviour.
+Cluster run (2026-12-26): `pik_prepare_gpu` 13612330 completed (torch 2.4.1+cu121, A100 80GB).
+`pik_detect_gpu` 13612456, array 0-219 on normal, 2 concurrent, ran 20:59 EST Dec 25 to 06:17 EST
+Dec 26, state COMPLETED, exit 0:0, all 220 runs under `pikachu_exp/runs_gpu` with status ok. The
+CPU grid had finished only tdf_b100_d100 and tdf_b100_d200 (the other `runs/` dirs hold no
+run.json), so 10 comparisons ran, all `RESULT: ok`: score max |diff| 0.0, 0 prediction flips,
+identical cutoff and confusion counts, AUC diff 1e-16. Resources at dim 100: CPU total 3853 s
+(train 460 s, scoring 3181 s, maxrss 62.5 GB) versus GPU total 224 s (train 2.8 s, scoring 17.4 s,
+maxrss 4.2 GB, GPU peak 5.1 GB). At dim 1000: GPU total 241 s, maxrss 5.8 GB, GPU peak 5.9 GB
+(requirement 10 met). Job peak over all tasks 5.47 GB host memory.
+
 Not verifiable locally: CUDA branch of the `gpu` block, memory at dim 1000 (verifier's estimate 4 to
 5 GB on the GPU at chunk 8192), the cu121 wheel install, CUDA determinism of `index_add_`.
