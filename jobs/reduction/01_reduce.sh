@@ -6,9 +6,9 @@
 # that finds output without a summary (preempted or killed mid-write) removes that output root and
 # starts over, so a resubmission finishes the array. Epochs of 100,000 events, windows emptied by a technique are written empty
 # and counted (--allow_empty_windows): these roots are for size measurement, not for detection runs.
-# Gateway: standby QoS, array 0-6 all concurrent, 1 GPU (required by the gateway, unused), 4 CPUs,
+# Gateway: standby QoS, array 0-7 all concurrent, 1 GPU (required by the gateway, unused), 4 CPUs,
 # 32 GB, 45 min. Manual equivalent from the checkout root:
-#   sbatch -A antoniob --qos=standby -p a100-80gb --gres=gpu:1 -c 4 --mem=32G -t 45 --array=0-6 jobs/reduction/01_reduce.sh
+#   sbatch -A antoniob --qos=standby -p a100-80gb --gres=gpu:1 -c 4 --mem=32G -t 45 --array=0-7 jobs/reduction/01_reduce.sh
 source "${RED_JOBS:-/depot/antoniob/data/lin1736/tpr/jobs/reduction}/common.sh" || exit 1
 set -uo pipefail
 activate_env

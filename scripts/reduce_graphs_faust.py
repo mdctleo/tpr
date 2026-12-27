@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Apply one of the eight FAuST log-reduction techniques (cpr, loggc, nodemerge, pcar, logapprox,
-winnower, dpr_fd, dpr_sd, all in reduction/faust_filters.py) to PIDSMaker's construction-stage
+winnower, dpr_fd, dpr_sd) or PIDSMaker's own edge fusion (fused, construction.fuse_edge as a
+filter), all in reduction/faust_filters.py, to PIDSMaker's construction-stage (unfused)
 window graphs and write the reduced graphs to a sibling artifacts root. Every technique resets its
 state per epoch. An epoch is a batch of --epoch_events consecutive events of a day (default
 100,000, FAuST's offline analysis setting behind its Figure 3. Its shipped config says 50,000 and
@@ -81,10 +82,10 @@ from pidsmaker.config.pipeline import TASK_FINISHED_FILE  # noqa: E402
 from pidsmaker.utils.dataset_utils import ntype2id, rel2id_darpa_tc  # noqa: E402
 from pidsmaker.utils.utils import datetime_to_ns_time_US  # noqa: E402
 from reduction.faust_filters import (  # noqa: E402
-    Liveness, WindowEdges, cpr, dpr_fd, dpr_sd, logapprox, loggc, nodemerge, pcar, winnower,
+    Liveness, WindowEdges, cpr, dpr_fd, dpr_sd, fused, logapprox, loggc, nodemerge, pcar, winnower,
 )
 
-TECHNIQUES = ("cpr", "loggc", "nodemerge", "pcar", "logapprox", "winnower", "dpr_fd", "dpr_sd")
+TECHNIQUES = ("cpr", "loggc", "nodemerge", "pcar", "logapprox", "winnower", "dpr_fd", "dpr_sd", "fused")
 NODE_PATH_TECHNIQUES = ("nodemerge", "logapprox", "winnower")
 # window-level counters that are not summed into the technique totals (handled separately)
 _SKIP_STAT_KEYS = {"edges_in", "edges_kept", "removed_per_etype"}
@@ -173,6 +174,8 @@ def apply_technique(window: WindowEdges, technique: str, liveness=None, node_pat
         keep_sorted, stats = dpr_fd(window)
     elif technique == "dpr_sd":
         keep_sorted, stats = dpr_sd(window)
+    elif technique == "fused":
+        keep_sorted, stats = fused(window)
     else:
         raise ValueError(f"unknown technique {technique}")
     return keep_sorted, removed_nodes, stats

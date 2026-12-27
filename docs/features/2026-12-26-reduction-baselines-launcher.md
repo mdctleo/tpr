@@ -142,3 +142,14 @@ Findings and the user's decisions (2026-12-26):
 
 Not verifiable locally: throughput and memory on the real Clearscope root (first cluster run),
 LogGC under batching (database).
+
+## Addendum 2026-12-27: PIDSMaker edge fusion as technique `fused`
+Requested after the Clearscope results: measure PIDSMaker's own `construction.fuse_edge` (the
+detectors' default graph) with the same metrics. `reduction/faust_filters.fused(window)` keeps,
+per (src, dst) pair in time order, the first event of every run of equal edge types, exactly
+`gen_edge_fused_tw`'s fuse branch. No node is ever removed since every pair keeps an edge.
+Driver: `fused` in `TECHNIQUES` and `apply_technique`. Launcher: task 7 (`--array=0-7`), output
+`red_exp/<DATASET>/fused`, run at 100,000-event epochs like the other rows (decided 2026-12-27,
+the 60 s per-window variant that reproduces the construction graph byte for byte was not run).
+Tests: hand case, 30 random windows against a transcription of PIDSMaker's loop, driver dispatch,
+launcher decode for tasks 0 to 7. 51 tests pass.

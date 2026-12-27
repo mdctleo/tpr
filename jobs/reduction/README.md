@@ -1,8 +1,11 @@
 # Log-reduction size baselines on the E3 datasets
 
 Every FAuST reduction technique (Inam et al., ACSAC 2022) applied on its own to the unfused
-PIDSMaker construction graphs, to report nodes, edges and bytes before and after. The techniques
-are the Python ports in `reduction/faust_filters.py`, run by `scripts/reduce_graphs_faust.py`.
+PIDSMaker construction graphs, to report nodes, edges and bytes before and after, plus PIDSMaker's
+own edge fusion (`fused`, task 7: `construction.fuse_edge`, the detectors' default construction,
+collapses each run of same-type events between a node pair into its first event) measured the same
+way. The techniques are the Python ports in `reduction/faust_filters.py`, run by
+`scripts/reduce_graphs_faust.py`.
 Kept apart from the detection experiments (`jobs/pids_tdf_clearscope`, GIDSREP), which build prep
 roots for the detectors. These roots are measurements only.
 
@@ -34,12 +37,12 @@ The paper numbers are the `total` block of each technique's `reduction_summary.j
 
 ## Running
 
-`01_reduce.sh` is an array over the seven techniques (task i -> `TECHNIQUES[i]` in `common.sh`).
-Submitted through the gateway (standby, array 0-6, 1 GPU per task as the gateway requires, 4 CPUs,
+`01_reduce.sh` is an array over the eight techniques (task i -> `TECHNIQUES[i]` in `common.sh`).
+Submitted through the gateway (standby, array 0-7, 1 GPU per task as the gateway requires, 4 CPUs,
 32 GB, 45 min), or by hand from the checkout root:
 
 ```
-sbatch -A antoniob --qos=standby -p a100-80gb --gres=gpu:1 -c 4 --mem=32G -t 45 --array=0-6 jobs/reduction/01_reduce.sh
+sbatch -A antoniob --qos=standby -p a100-80gb --gres=gpu:1 -c 4 --mem=32G -t 45 --array=0-7 jobs/reduction/01_reduce.sh
 ```
 
 A task whose summary exists is skipped. A task whose output root exists without a summary (a

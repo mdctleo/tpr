@@ -758,7 +758,7 @@ def test_driver_end_to_end(tmp_path, driver_scenario, technique):
 def test_driver_flags():
     from scripts.reduce_graphs_faust import TECHNIQUES, parse_args
 
-    assert set(TECHNIQUES) == {"cpr", "loggc", "nodemerge", "pcar", "logapprox", "winnower", "dpr_fd", "dpr_sd"}
+    assert set(TECHNIQUES) == {"cpr", "loggc", "nodemerge", "pcar", "logapprox", "winnower", "dpr_fd", "dpr_sd", "fused"}
     with pytest.raises(SystemExit):
         parse_args([DATASET, "--technique", "nodemerge", "--nm_min_utilization", "0.5"])
     a = parse_args([DATASET, "--technique", "nodemerge", "--nm_initial_stage_s", "1.5", "--nm_min_support", "4"])
@@ -1014,12 +1014,12 @@ def test_reduction_launcher(tmp_path):
     os.makedirs(os.path.join(pids, "tdf_exp", "prep", "kairos_unfused"))
     env = {**os.environ, "PIDS": pids, "RED_JOBS": jobs}
     # decode for every task
-    dec = subprocess.run(["bash", "-c", f"source {jobs}/common.sh; for i in 0 1 2 3 4 5 6; do decode_task $i; echo $TECH $OUT; done; "
-                          "decode_task 7 && echo BAD; unfused_root THEIA_E3 && echo BAD2; exit 0"],
+    dec = subprocess.run(["bash", "-c", f"source {jobs}/common.sh; for i in 0 1 2 3 4 5 6 7; do decode_task $i; echo $TECH $OUT; done; "
+                          "decode_task 8 && echo BAD; unfused_root THEIA_E3 && echo BAD2; exit 0"],
                          env=env, capture_output=True, text=True)
     lines = dec.stdout.strip().splitlines()
     assert lines == [f"{t} {pids}/red_exp/CLEARSCOPE_E3/{t}" for t in
-                     ("cpr", "nodemerge", "pcar", "logapprox", "winnower", "dpr_fd", "dpr_sd")], dec.stdout
+                     ("cpr", "nodemerge", "pcar", "logapprox", "winnower", "dpr_fd", "dpr_sd", "fused")], dec.stdout
     assert "BAD" not in dec.stdout and "no unfused construction root for THEIA_E3" in dec.stderr
     # stub python that records its arguments
     # the launcher's activate_env puts $PIDS/.venv/bin first on PATH, so the stub lives there
@@ -1055,3 +1055,64 @@ def test_reduction_launcher(tmp_path):
     # unknown dataset fails before anything runs
     r = subprocess.run(["bash", launcher], env={**env2, "RED_DATASET": "THEIA_E3"}, capture_output=True, text=True)
     assert r.returncode != 0 and "no unfused construction root" in r.stderr and not rec.exists()
+
+
+# ---------------------------------------------------------------------------------------------
+# PIDSMaker edge fusion
+# ---------------------------------------------------------------------------------------------
+
+def pidsmaker_fuse(events):
+    """Transcription of gen_edge_fused_tw's fuse_edge branch: per (src, dst) pair, events sorted by
+    time, the first event of every run of equal labels is kept. Returns the kept events as a set of
+    (u, v, label, t) tuples (the test events have distinct timestamps)."""
+    by_pair = defaultdict(list)
+    for u, v, label, t in events:
+        by_pair[(u, v)].append((t, label))
+    kept = set()
+    for (u, v), data in by_pair.items():
+        data = sorted(data, key=lambda x: x[0])
+        current = None
+        for t, label in data:
+            if label != current:
+                kept.add((u, v, label, t))
+                current = label
+    return kept
+
+
+def test_fused_hand_case():
+    nt = {1: SUB, 10: FIL, 20: NET, 2: SUB}
+    ev = [
+        (1, 10, "EVENT_READ", 1), (1, 10, "EVENT_READ", 2), (1, 10, "EVENT_WRITE", 3),
+        (1, 10, "EVENT_READ", 4), (1, 10, "EVENT_READ", 5),      # pair (1,10): R R W R R -> R W R
+        (10, 1, "EVENT_READ", 6),                                 # reversed pair is its own pair
+        (2, 20, "EVENT_SENDTO", 7), (2, 20, "EVENT_SENDTO", 8),   # -> one SENDTO
+        (1, 2, "EVENT_CLONE", 9),
+    ]
+    w, sorted_ev = make_window(ev, nt)
+    keep, stats = F.fused(w)
+    kept = {sorted_ev[i] for i in np.flatnonzero(keep)}
+    assert kept == {(1, 10, "EVENT_READ", 1), (1, 10, "EVENT_WRITE", 3), (1, 10, "EVENT_READ", 4),
+                    (10, 1, "EVENT_READ", 6), (2, 20, "EVENT_SENDTO", 7), (1, 2, "EVENT_CLONE", 9)}
+    assert stats["edges_in"] == 9 and stats["edges_kept"] == 6 and stats["fused_away"] == 3
+    assert stats["pairs"] == 4 and stats["runs_kept"] == 6
+    assert stats["removed_per_etype"] == {et("EVENT_READ"): 2, et("EVENT_SENDTO"): 1}
+
+
+def test_fused_matches_pidsmaker_on_random_windows():
+    rng = random.Random(7)
+    for _ in range(30):
+        w, ev, _nt = random_window(rng, n_events=rng.randint(0, 120), span_s=20)
+        keep, stats = F.fused(w)
+        kept = {ev[i] for i in np.flatnonzero(keep)}
+        assert kept == pidsmaker_fuse(ev)
+        assert stats["edges_kept"] == len(kept)
+        # every pair keeps at least one edge, so no node disappears
+        assert {(e[0], e[1]) for e in kept} == {(e[0], e[1]) for e in ev}
+
+
+def test_fused_is_dispatched_by_the_driver():
+    from scripts.reduce_graphs_faust import TECHNIQUES, apply_technique
+    assert "fused" in TECHNIQUES
+    w, ev, _nt = random_window(random.Random(3), n_events=50)
+    keep, removed, stats = apply_technique(w, "fused")
+    assert removed == set() and {ev[i] for i in np.flatnonzero(keep)} == pidsmaker_fuse(ev)

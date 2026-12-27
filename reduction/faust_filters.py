@@ -1159,3 +1159,32 @@ def nodemerge(window: WindowEdges, node_paths: Dict[int, dict], initial_stage_ns
         "merged_edges": removed,
     }
     return _finish(window, keep, stats)
+
+
+# ---------------------------------------------------------------------------------------------
+# PIDSMaker edge fusion (not a FAuST technique, but the detectors' default construction)
+# ---------------------------------------------------------------------------------------------
+
+def fused(window: WindowEdges) -> Tuple[np.ndarray, Dict]:
+    """
+    PIDSMaker's `construction.fuse_edge` (build_default_graphs.gen_edge_fused_tw) as a filter.
+    For every (src, dst) node pair the pair's events are taken in time order and each run of
+    consecutive events of the same type is collapsed into its first event. All node and edge
+    types take part, every pair keeps at least one edge, so no node is removed. PIDSMaker applies
+    it per construction window, the caller chooses the epoch. Ties in time keep the row order,
+    which is the database order PIDSMaker's stable per-pair sort keeps as well.
+    """
+    n = len(window)
+    keep = np.ones(n, dtype=bool)
+    if n:
+        pair = window.src.astype(np.int64) * (int(window.dst.max()) + 1) + window.dst.astype(np.int64)
+        order = np.argsort(pair, kind="stable")        # grouped by pair, time order inside a pair
+        p_sorted, e_sorted = pair[order], window.etype[order]
+        same_run = np.zeros(n, dtype=bool)
+        same_run[1:] = (p_sorted[1:] == p_sorted[:-1]) & (e_sorted[1:] == e_sorted[:-1])
+        keep[order[same_run]] = False
+        pairs = int(np.count_nonzero(np.r_[True, p_sorted[1:] != p_sorted[:-1]]))
+    else:
+        pairs = 0
+    stats = {"pairs": pairs, "runs_kept": int(keep.sum()), "fused_away": int(n - keep.sum())}
+    return _finish(window, keep, stats)

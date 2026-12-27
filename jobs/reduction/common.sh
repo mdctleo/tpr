@@ -18,7 +18,7 @@ export PIDS_LABEL_CACHE_DIR=$PIDS/tdf_exp/label_cache   # node_to_paths.pkl for 
 export PYTHONUNBUFFERED=1 PYTHONWARNINGS=ignore PYTHONDONTWRITEBYTECODE=1
 
 # loggc is left out: it needs the Postgres database and the raw CDM JSON under /data.
-TECHNIQUES=(cpr nodemerge pcar logapprox winnower dpr_fd dpr_sd)
+TECHNIQUES=(cpr nodemerge pcar logapprox winnower dpr_fd dpr_sd fused)
 N_TASKS=${#TECHNIQUES[@]}
 
 # Unfused construction root (fuse_edge=False, construction stage only) per dataset. Add a dataset
