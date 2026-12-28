@@ -3,25 +3,40 @@
 pikachu_grid.py
 ===============
 The PIKACHU experiment grid, mirroring EULER's gids_n50.sh / gids_n50_temporal.sh / gids_n50_cpr.sh:
-44 configurations x 50 seeds = 2,200 runs (array index = config * 50 + seed).
+44 configurations x 50 seeds = 2,200 runs (grid index = config * 50 + seed).
+
+Paradigm: a reduction technique produces the graph PIKACHU trains and scores on. Every per-edge feature
+is computed from the ORIGINAL graph (cic_20.csv, Monday training flows, every directed pair) and attached
+to that graph's edges, so the feature carries the timing the reduction dropped. CPR keeps at least the
+first flow of every pair, so the original-graph feature files cover every pair of the CPR graph.
 
 Graphs (each gets ONE frozen embedding, see PIKACHU_CHANGES.md):
-    base  cic_20.csv          unreduced
-    red   cic_20_red.csv      global first-occurrence dedup (PIKACHU's BASE+RED graph)
+    base  cic_20.csv          original, unreduced
     cpr   cic_20_cpr.csv      FAuST CPR (Algorithm 3), EULER's rule
 
-Feature files (produced by prepare_pikachu.sh, names in FEATURE_FILES):
-    base:  tdf_b{5,10,100}_base.pkl, hist{5,10,100,200,500,1000}_base.pkl, q{...}_base.pkl
-    cpr:   tdf_post_b100_cpr.pkl (fit on the CPR-reduced training rows),
-           tdf_pre_b100_cpr.pkl  (Algorithm 1: unreduced training events of the edges CPR keeps),
-           hist100_cpr.pkl, q100_cpr.pkl, red_cpr.pkl
+Feature files (produced by 01_prepare.sh, names in FEATURE_FILES), all computed from cic_20.csv:
+    tdf_b{5,10,100}_base.pkl, hist{5,10,100,200,500,1000}_base.pkl, q{...}_base.pkl, red_base.pkl
+    tdf_pre_b100_cpr.pkl   the same fit as tdf_b100_base.pkl, restricted to the pairs of the CPR log
+                           (Algorithm 1, where the restriction keeps every pair)
+    tdf_post_b100_cpr.pkl  fit on the CPR-reduced training rows (kept for completeness, the one
+                           feature of the grid computed after the reduction)
+
+Configs: base, base_red (Base+Red: original graph + (first, last, count) of the original graph),
+tdf_b*_d*, hist*, q* on the original graph. cpr_base, cpr_tdf_pre, cpr_tdf_post, cpr_hist100, cpr_q100,
+cpr_red on the CPR graph with the original-graph features.
+
+Runs: 50 seeds per config, 10 consecutive seeds of one config per 03_detect.sh array task (220 tasks,
+jobs/common.sh). Every run records three metric views (pikachu_scoring.py): reduced (scored flows only),
+orig (all original test flows, removed = not flagged) and inherited (removed flows take the verdict of the
+kept flow CPR merged them into). Run status and the tasks to resubmit: grid_status in jobs/common.sh,
+printed by 04_summary.sh.
 
 Usage:
-    python pikachu_grid.py list                 # table of configs with their array indices
-    python pikachu_grid.py resolve IDX          # shell assignments for array index IDX
+    python pikachu_grid.py list                 # table of configs with their grid indices
+    python pikachu_grid.py resolve IDX          # shell assignments for grid index IDX
     python pikachu_grid.py indices NAME...      # SLURM array ranges; NAME = config, family:main|temporal|cpr, or all
-    python pikachu_grid.py status RUNS_DIR      # ok / failed / missing runs per config, and the indices to resubmit
     python pikachu_grid.py features             # feature files needed, one per line
+    python pikachu_grid.py feature_of NAME      # the feature file of config NAME ("" if none)
     python pikachu_grid.py graphs               # graph names, one per line
 """
 import sys
@@ -40,7 +55,7 @@ def _add(name, family, graph, feat, mode, dim, orig_view):
 
 
 _add("base", "main", "base", None, None, 0, False)
-_add("red", "main", "red", None, None, 0, True)
+_add("base_red", "main", "base", "red_base.pkl", "red", 3, False)
 for b in (5, 10, 100):
     for d in (20, 40, 60, 80, 100, 200, 500, 1000):
         _add(f"tdf_b{b}_d{d}", "main", "base", f"tdf_b{b}_base.pkl", "tdf", d, False)
@@ -51,9 +66,9 @@ for k in (5, 10, 100, 200, 500, 1000):
 # CPR family: same six configs as EULER's gids_n50_cpr.sh
 _add("cpr_base", "cpr", "cpr", None, None, 0, True)
 _add("cpr_tdf_post_b100_d100", "cpr", "cpr", "tdf_post_b100_cpr.pkl", "tdf", 100, True)
-_add("cpr_hist100", "cpr", "cpr", "hist100_cpr.pkl", "hist", 100, True)
-_add("cpr_q100", "cpr", "cpr", "q100_cpr.pkl", "quantiles", 101, True)
-_add("cpr_red", "cpr", "cpr", "red_cpr.pkl", "red", 3, True)
+_add("cpr_hist100", "cpr", "cpr", "hist100_base.pkl", "hist", 100, True)
+_add("cpr_q100", "cpr", "cpr", "q100_base.pkl", "quantiles", 101, True)
+_add("cpr_red", "cpr", "cpr", "red_base.pkl", "red", 3, True)
 _add("cpr_tdf_pre_b100_d100", "cpr", "cpr", "tdf_pre_b100_cpr.pkl", "tdf", 100, True)
 
 CONFIGS = _CONFIGS
@@ -63,14 +78,12 @@ FEATURE_SPECS = [(f"tdf_b{b}_base.pkl", "base", f"--mode tdf --bound {b}") for b
 FEATURE_SPECS += [(f"hist{k}_base.pkl", "base", f"--mode hist --bins {k}") for k in (5, 10, 100, 200, 500, 1000)]
 FEATURE_SPECS += [(f"q{k}_base.pkl", "base", f"--mode quantiles --uniform {k}") for k in (5, 10, 100, 200, 500, 1000)]
 FEATURE_SPECS += [
+    ("red_base.pkl", "base", "--mode red"),
     ("tdf_post_b100_cpr.pkl", "cpr", "--mode tdf --bound 100"),                       # fitted after CPR
     ("tdf_pre_b100_cpr.pkl", "base", "--mode tdf --bound 100 --keep_keys_csv __CPR__"),   # Algorithm 1: before CPR
-    ("hist100_cpr.pkl", "cpr", "--mode hist --bins 100"),
-    ("q100_cpr.pkl", "cpr", "--mode quantiles --uniform 100"),
-    ("red_cpr.pkl", "cpr", "--mode red"),
 ]
-GRAPHS = ["base", "red", "cpr"]
-GRAPH_CSV = {"base": "cic_20.csv", "red": "cic_20_red.csv", "cpr": "cic_20_cpr.csv"}
+GRAPHS = ["base", "cpr"]
+GRAPH_CSV = {"base": "cic_20.csv", "cpr": "cic_20_cpr.csv"}
 FEATURE_FILES = sorted({c["feature"] for c in CONFIGS if c["feature"]})
 
 
@@ -106,33 +119,6 @@ def config_indices(names):
     return [i * N_SEEDS + s for i in sorted(set(sel)) for s in range(N_SEEDS)]
 
 
-def run_status(runs_dir):
-    import json
-    import os
-    rows, todo = [], []
-    for i, c in enumerate(CONFIGS):
-        ok = failed = missing = 0
-        for seed in range(N_SEEDS):
-            path = os.path.join(runs_dir, c["name"], f"seed{seed:02d}", "run.json")
-            st = None
-            if os.path.exists(path):
-                try:
-                    with open(path) as f:
-                        st = json.load(f).get("status")
-                except (OSError, ValueError):
-                    st = "unreadable"
-            if st == "ok":
-                ok += 1
-            else:
-                todo.append(i * N_SEEDS + seed)
-                if st is None:
-                    missing += 1
-                else:
-                    failed += 1   # failed, still running, or unreadable
-        rows.append((c["name"], ok, failed, missing))
-    return rows, todo
-
-
 def resolve(idx):
     if not 0 <= idx < len(CONFIGS) * N_SEEDS:
         raise SystemExit(f"index {idx} out of range 0..{len(CONFIGS) * N_SEEDS - 1}")
@@ -161,18 +147,15 @@ def main():
         if len(sys.argv) < 3:
             raise SystemExit("usage: pikachu_grid.py indices NAME... (config, family:main|temporal|cpr, all)")
         print(ranges(config_indices(sys.argv[2:])))
-    elif cmd == "status":
-        if len(sys.argv) < 3:
-            raise SystemExit("usage: pikachu_grid.py status RUNS_DIR")
-        rows, todo = run_status(sys.argv[2])
-        print(f"{'config':28} {'ok':>4} {'failed':>6} {'missing':>7}")
-        for name, ok, failed, missing in rows:
-            print(f"{name:28} {ok:>4} {failed:>6} {missing:>7}")
-        tot_ok = sum(r[1] for r in rows)
-        print(f"\n{tot_ok} of {len(CONFIGS) * N_SEEDS} runs ok; {len(todo)} to (re)submit")
-        print(f"indices: {ranges(todo) if todo else '(none)'}")
     elif cmd == "features":
         print("\n".join(FEATURE_FILES))
+    elif cmd == "feature_of":
+        if len(sys.argv) < 3:
+            raise SystemExit("usage: pikachu_grid.py feature_of CONFIG")
+        hit = [c for c in CONFIGS if c["name"] == sys.argv[2]]
+        if not hit:
+            raise SystemExit(f"unknown config {sys.argv[2]!r}")
+        print(hit[0]["feature"] or "")
     elif cmd == "graphs":
         print("\n".join(GRAPHS))
     elif cmd == "feature_specs":

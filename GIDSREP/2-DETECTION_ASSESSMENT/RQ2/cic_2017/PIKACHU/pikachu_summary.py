@@ -3,14 +3,16 @@
 pikachu_summary.py
 ==================
 Collects the PIKACHU grid (runs/<config>/seed<NN>/run.json) into the tables EULER's summaries give:
-  runs.csv          one row per run (all metrics of both views, stage timings, memory)
+  runs.csv          one row per run (all metrics of the three views, stage timings, memory)
   configs.csv       mean and std over the seeds, per configuration
   significance.csv  two-sided Mann-Whitney U of every config against the reference configs
-                    (base, red, cpr_base, cpr_tdf_post, cpr_tdf_pre), Holm-corrected per (metric, reference)
+                    (base, cpr_base, cpr_tdf_post, cpr_tdf_pre), Holm-corrected per (metric, reference)
   timing.csv        mean stage times per configuration (embedding is not repeated per run; see the embed records)
 No TensorFlow needed.
 
-    python pikachu_summary.py --runs RUNS --out SUMMARY [--embed EMBED]
+    python pikachu_summary.py --runs RUNS --out SUMMARY [--embed EMBED] [--view orig|reduced|inherited]
+Views (pikachu_scoring.py): reduced = scored flows only. orig = all original test flows, removed = not
+flagged. inherited = all original test flows, removed = the verdict of the live edge they were merged into.
 """
 import argparse
 import glob
@@ -21,7 +23,8 @@ import numpy as np
 import pandas as pd
 
 METRICS = ["auc", "ap", "f1", "precision", "tpr", "fpr", "tp", "fp", "fn", "tn"]
-REFERENCES = ["base", "red", "cpr_base", "cpr_tdf_post_b100_d100", "cpr_tdf_pre_b100_d100"]
+REFERENCES = ["base", "cpr_base", "cpr_tdf_post_b100_d100", "cpr_tdf_pre_b100_d100"]
+VIEWS = ("orig", "reduced", "inherited")
 
 
 def holm(p):
@@ -44,12 +47,15 @@ def load_runs(root):
         row = {"config": r["config"], "graph": r["graph"], "seed": r["seed"], "status": r["status"],
                "feature": r.get("feature"), "dim": r.get("dim"), "cutoff": r.get("cutoff"),
                "maxrss_mb": r.get("maxrss_mb"), "host": r.get("host")}
-        for view in ("orig", "reduced"):
+        for view in VIEWS:
             m = (r.get("metrics") or {}).get(view) or {}
             for k in METRICS:
                 row[f"{k}_{view}"] = m.get(k)
             row[f"n_removed_{view}"] = m.get("n_removed")
             row[f"n_scored_{view}"] = m.get("n_scored")
+            if view == "inherited":
+                row["n_inherited"] = m.get("n_inherited")
+                row["n_unresolved"] = m.get("n_unresolved")
         for k, v in (r.get("stages") or {}).items():
             row[f"t_{k}"] = v
         if r.get("feature_info"):
@@ -64,7 +70,7 @@ def main():
     ap.add_argument("--runs", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--embed", default=None, help="embeddings root (embed records are summarised too)")
-    ap.add_argument("--view", choices=["orig", "reduced"], default="orig",
+    ap.add_argument("--view", choices=list(VIEWS), default="orig",
                     help="view used for the headline table and tests (orig = Euler's *_orig protocol)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)

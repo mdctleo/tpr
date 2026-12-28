@@ -1,7 +1,7 @@
 #!/bin/bash -l
-# Step 1 of 4 (CPU, no GPU): build the PiKachu venv if missing, check cic_20.csv, build the two reduced
-# logs (red, cpr) and all 20 per-edge feature files of the grid. Existing outputs are skipped, so a rerun
-# resumes. Gateway: normal QoS, 1 node, 16 CPUs, 32 GB, 4 h. Log: <checkout>/slurm-<id>.out.
+# Step 1 of 4 (CPU, no GPU): build the PiKachu venv if missing, check cic_20.csv, build the CPR-reduced
+# log and every per-edge feature file of the grid (pikachu_grid.py feature_specs). Existing outputs are
+# skipped, so a rerun builds only what a grid change added (e.g. red_base.pkl). Gateway: normal QoS, 1 node, 16 CPUs, 32 GB, 4 h. Log: <checkout>/slurm-<id>.out.
 source "${PIK_JOBS:-/depot/antoniob/data/lin1736/tpr/GIDSREP/2-DETECTION_ASSESSMENT/RQ2/cic_2017/PIKACHU/jobs}/common.sh" || exit 1
 set -uo pipefail
 check_space
@@ -17,10 +17,10 @@ check_env
 check_data
 
 ln -sfn "$PIK_DATA/cic_20.csv" "$PIK_INPUTS/cic_20.csv"
-if [ ! -s "$PIK_INPUTS/cic_20_cpr.csv" ] || [ ! -s "$PIK_INPUTS/cic_20_red.csv" ]; then
+if [ ! -s "$PIK_INPUTS/cic_20_cpr.csv" ]; then
     "$PY" "$PIK_DIR/pikachu_cpr.py" --csv "$PIK_INPUTS/cic_20.csv" --out_dir "$PIK_INPUTS" --trainwin "$PIK_TRAINWIN" || exit 1
 else
-    echo "[skip] reduced logs exist"
+    echo "[skip] CPR log exists"
 fi
 
 # feature files: name|csv|extra arguments (pikachu_grid.py FEATURE_SPECS); __CPR__ = the CPR log (Algorithm 1 keys)

@@ -2,11 +2,7 @@
 """
 pikachu_cpr.py
 ==============
-The two reductions of the flow log that PIKACHU's runs use, built from cic_20.csv (no TensorFlow).
-
-red  : BASE+RED as PIKACHU had it, the GLOBAL first-occurrence dedup of generate_reduced_csv.py:
-       the earliest flow of every (src, dst) pair over the whole log is kept, every later flow of
-       that pair is removed (test flows included). Rows keep their original index.
+The reduced flow log that PIKACHU's CPR runs use, built from cic_20.csv (no TensorFlow).
 
 cpr  : FAuST causality-preserving reduction (Inam et al., ACSAC'22, Algorithm 3), applied to the flow
        log exactly as EULER's reduce_euler_faust.py does: batches of 100,000 events with state reset,
@@ -15,11 +11,15 @@ cpr  : FAuST causality-preserving reduction (Inam et al., ACSAC'22, Algorithm 3)
        same keep mask as EULER's cpr_batch on cic_20.csv (1,055,400 of 2,830,742 flows kept).
        Durations, bytes and packets are not used by CPR.
 
-Both outputs are CSV files with the same header as cic_20.csv, and the first (unnamed) column still
+The output is a CSV file with the same header as cic_20.csv, and the first (unnamed) column still
 holds the ORIGINAL row index. That index is what the scoring uses to match reduced flows with the
-original test flows (removed flows are then counted as not flagged, as in EULER's *_orig).
+original test flows (pikachu_scoring.py: in the orig view a removed flow is not flagged, in the inherited
+view it takes the score of the kept flow CPR merged it into).
 
-    python pikachu_cpr.py --csv cic_20.csv --out_dir inputs/   # writes cic_20_red.csv, cic_20_cpr.csv
+red  : the global first-occurrence dedup (generate_reduced_csv.py) is kept as a function for reference
+       but is no longer written: it is a reduction without a feature and not the paper's Base+Red.
+
+    python pikachu_cpr.py --csv cic_20.csv --out_dir inputs/   # writes cic_20_cpr.csv
 """
 import argparse
 import json
@@ -97,7 +97,8 @@ def main():
     ap.add_argument("--csv", required=True, help="original cic_20.csv")
     ap.add_argument("--out_dir", required=True)
     ap.add_argument("--trainwin", type=int, default=25)
-    ap.add_argument("--which", nargs="+", choices=["red", "cpr"], default=["red", "cpr"])
+    ap.add_argument("--which", nargs="+", choices=["red", "cpr"], default=["cpr"],
+                    help="cpr (default); red only on request, see the module docstring")
     a = ap.parse_args()
     os.makedirs(a.out_dir, exist_ok=True)
     df = load_full(a.csv)

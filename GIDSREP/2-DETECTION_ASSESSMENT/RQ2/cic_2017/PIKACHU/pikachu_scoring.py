@@ -6,12 +6,17 @@ Metrics for the PIKACHU grid, without TensorFlow (imported by pikachu_run.py and
 Unit of evaluation: one FLOW (one row of the CSV), as PIKACHU scores it: every flow is a parallel edge
 of its snapshot's MultiGraph and is scored and labelled on its own (anomaly_detection.py).
 
-Two views, as in EULER's *_orig columns:
-  reduced  the flows the run actually scored (for the reduced graphs, the surviving flows only)
-  orig     every flow of the ORIGINAL test period. A flow that the reduction removed is counted as
-           not flagged (pred = False); for AUC and AP it is ranked below every scored flow (its score is
-           set to min(score) - 1), so it can only hurt the detector.
-For the base graph the two views are identical.
+Three views:
+  reduced    the flows the run actually scored (for the reduced graphs, the surviving flows only)
+  orig       every flow of the ORIGINAL test period, EULER's *_orig protocol. A flow that the reduction
+             removed is counted as not flagged (pred = False); for AUC and AP it is ranked below every
+             scored flow (its score is set to min(score) - 1), so it can only hurt the detector.
+  inherited  every flow of the original test period. A removed flow inherits the score and verdict of
+             the latest scored flow of the same directed (src, dst) pair at or before it in log order,
+             which for CPR is the live edge the flow was merged into. A removed flow with no such flow
+             (its live edge is in the training period, which is never scored) stays unresolved and is
+             treated as in the orig view, and n_unresolved counts them.
+For the base graph the three views are identical.
 
 The cutoff is the one PIKACHU itself selects in calculate_performance_metrics (the threshold that
 balances TPR and FPR on the test scores, see PIKACHU_CHANGES.md). Threshold-free AUC and AP are the
@@ -84,3 +89,47 @@ def orig_view(edge_scores, graph_orig_index, base_test, cutoff):
     if "snapshot" in base_test.columns:
         arrays["snapshot"] = base_test["snapshot"].values.astype(np.uint16)
     return m, arrays
+
+
+def inherited_view(pair_id_full, orig_index, scored, score, label, cutoff):
+    """Metrics over ALL original test flows with removed flows inheriting from their live edge.
+
+    pair_id_full  int array over EVERY row of the original log in log order (row i = original index i):
+                  the directed (src, dst) pair of each flow.
+    orig_index    original row index of each test flow (the orig view's array).
+    scored        bool per test flow: scored by the run (True) or removed by the reduction (False).
+    score         float per test flow. Only the scored entries are read.
+    label         int per test flow.
+    cutoff        the run's threshold.
+    Returns (metrics dict, arrays dict with score_inh, pred_inh, resolved).
+    """
+    pair_id_full = np.asarray(pair_id_full)
+    orig_index = np.asarray(orig_index, dtype=np.int64)
+    scored = np.asarray(scored, dtype=bool)
+    n_full = len(pair_id_full)
+    if orig_index.min() < 0 or orig_index.max() >= n_full:
+        raise ValueError("orig_index outside the original log")
+    live = np.full(n_full, np.nan)
+    live[orig_index[scored]] = np.asarray(score, dtype=np.float64)[scored]
+    # forward fill within each pair over the whole log, in log order
+    filled = pd.Series(live).groupby(pair_id_full, sort=False).ffill().values
+    inh = filled[orig_index]
+    resolved = ~np.isnan(inh)
+    fill = (np.nanmin(inh) - 1.0) if resolved.any() else 0.0
+    score_inh = np.where(resolved, inh, fill)
+    pred_inh = resolved & (score_inh >= cutoff)
+    y = np.asarray(label).astype(np.int64)
+    m = binary_metrics(y, score_inh, pred_inh)
+    m["n_scored"] = int(scored.sum())
+    m["n_removed"] = int((~scored).sum())
+    m["n_inherited"] = int((resolved & ~scored).sum())
+    m["n_unresolved"] = int((~resolved).sum())
+    arrays = {"score_inh": score_inh.astype(np.float32), "pred_inh": pred_inh, "resolved": resolved}
+    return m, arrays
+
+
+def pair_ids(csv):
+    """Directed (src, dst) pair id of every row of an original flow log, in file order."""
+    df = pd.read_csv(csv, usecols=["src_computer", "dst_computer"], dtype=str)
+    key = df["src_computer"].values.astype(object) + "\x00" + df["dst_computer"].values.astype(object)
+    return pd.factorize(key)[0]

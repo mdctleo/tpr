@@ -1,7 +1,7 @@
 #!/bin/bash -l
 # Step 2 of 4 (CPU, TensorFlow): the frozen embedding of one graph per array task, trained once with seed 0.
-# Array 0-2 -> base, red, cpr (pikachu_grid.py graphs). An existing embedding is skipped.
-# Gateway: normal QoS, array of 3, 8 CPUs, 64 GB, 8 h each, after 01_prepare.sh.
+# Array 0-1 -> base, cpr (pikachu_grid.py graphs). An existing embedding is skipped.
+# Gateway: normal QoS, array of 2, 8 CPUs, 64 GB, 8 h each, after 01_prepare.sh.
 source "${PIK_JOBS:-/depot/antoniob/data/lin1736/tpr/GIDSREP/2-DETECTION_ASSESSMENT/RQ2/cic_2017/PIKACHU/jobs}/common.sh" || exit 1
 set -uo pipefail
 check_env

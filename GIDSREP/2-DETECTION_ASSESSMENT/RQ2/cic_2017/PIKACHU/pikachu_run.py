@@ -12,7 +12,8 @@ PIKACHU for the EULER-style experiment grid (TensorFlow environment). Two stages
           per-snapshot graphs from the graph's CSV, add the configuration's feature (optional TDF / hist /
           quantiles / RED vector per directed IP pair, concatenated at the edge-probability step as in
           anomaly_detection.py), train the edge-probability weights with the run's seed, score the test
-          flows, and write run.json and scores.npz into the run directory.
+          flows, and write run.json and scores.npz into the run directory (metrics in the reduced,
+          orig and inherited views of pikachu_scoring.py).
 
 Nothing here changes the model: the calls into pikachu.py, utils.py and anomaly_detection.py are the
 ones main.py makes. The differences are the staging, the seeds, the frozen embeddings, the per-run
@@ -42,7 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import pikachu_grid as grid  # noqa: E402
-from pikachu_scoring import orig_view, reduced_view  # noqa: E402
+from pikachu_scoring import inherited_view, orig_view, pair_ids, reduced_view  # noqa: E402
 
 DATASET = "cic_20"
 FILE_TAG = "sample"          # main.py's file tag, used in every weight file name
@@ -235,6 +236,10 @@ def stage_detect(a):
         if a.graph == "base" and len(edge_scores) != len(base_df):
             raise SystemExit("base run did not score every original test flow")
         m_orig, arrays = orig_view(edge_scores, graph_orig, base_df, cutoff)
+        # inherited view: a removed flow takes the score of the latest scored flow of its pair before it
+        m_inh, arr_inh = inherited_view(_pair_ids(base_csv), arrays["orig_index"], arrays["scored"],
+                                        arrays["score"], arrays["label"], cutoff)
+        arrays.update(arr_inh)
 
         # 6. outputs: compact per-flow scores, metrics, run record; drop PIKACHU's large CSV
         t = time.time()
@@ -261,7 +266,7 @@ def stage_detect(a):
         rec["cutoff"] = cutoff
         rec["metrics"] = {"pikachu_reported": {k: pik_metrics[k] for k in ("auc", "ap", "tpr", "fpr", "precision",
                                                                            "f1", "tp", "fp", "tn", "fn")},
-                          "reduced": m_red, "orig": m_orig}
+                          "reduced": m_red, "orig": m_orig, "inherited": m_inh}
         rec["stages"]["total_s"] = round(time.time() - t_all, 3)
         rec["maxrss_mb"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
         rec["status"] = "ok"
@@ -279,6 +284,13 @@ def stage_detect(a):
 
 
 _BASE_CACHE = {}
+_PAIR_CACHE = {}
+
+
+def _pair_ids(base_csv):
+    if base_csv not in _PAIR_CACHE:
+        _PAIR_CACHE[base_csv] = pair_ids(base_csv)
+    return _PAIR_CACHE[base_csv]
 
 
 def _base_frame(base_csv, trainwin):
