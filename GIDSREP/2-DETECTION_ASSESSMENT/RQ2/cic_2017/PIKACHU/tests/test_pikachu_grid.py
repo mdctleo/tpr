@@ -22,7 +22,7 @@ PIK = os.path.dirname(HERE)
 sys.path.insert(0, PIK)
 
 import pikachu_grid as grid  # noqa: E402
-from pikachu_scoring import inherited_view, orig_view, pair_ids  # noqa: E402
+from pikachu_scoring import inherited_or_orig, inherited_view, orig_view, pair_ids  # noqa: E402
 
 
 # ----------------------------------------------------------------------------- requirement 1: grid
@@ -133,7 +133,8 @@ def _log_for_views():
 
 def test_inherited_view_rules():
     pairs, orig, scored, score, label = _log_for_views()
-    m, arr = inherited_view(pairs, orig, scored, score, label, cutoff=0.5)
+    pred = scored & (score >= 0.5)
+    m, arr = inherited_view(pairs, orig, scored, score, label, pred)
     np.testing.assert_allclose(arr["score_inh"][[0, 1, 2]], 0.9)      # own score, then inherited twice
     np.testing.assert_allclose(arr["score_inh"][[4, 5]], 0.2)
     assert arr["score_inh"][3] == pytest.approx(0.2 - 1.0)             # unresolved: below every resolved score
@@ -141,6 +142,24 @@ def test_inherited_view_rules():
     assert list(arr["resolved"]) == [True, True, True, False, True, True]
     assert (m["tp"], m["fp"], m["fn"], m["tn"]) == (2, 1, 1, 2)
     assert (m["n_scored"], m["n_removed"], m["n_inherited"], m["n_unresolved"]) == (2, 4, 3, 1)
+
+
+def test_inherited_view_copies_verdicts_instead_of_rethresholding():
+    # The cutoff sits exactly on the score shared by a block of attack flows (PIKACHU's cutoff rule does this on
+    # CIC-IDS). In float64 the block is flagged; its float32 rounding falls below the cutoff. The inherited view
+    # must keep the float64 verdicts (own and inherited) whatever the dtype of the scores it is handed.
+    cutoff = float(np.float32(0.99994632)) + 1e-9            # one float64 step above a float32 value, as seed 10
+    pairs = np.array([0, 0, 0, 1, 1])                       # rows 0,1,2 pair A; rows 3,4 pair B
+    orig = np.arange(5)
+    scored = np.array([True, False, True, True, False])
+    score64 = np.array([cutoff, 0.0, cutoff, 0.1, 0.0])
+    pred = scored & (score64 >= cutoff)                      # float64 verdicts: rows 0 and 2 flagged
+    label = np.array([1, 1, 1, 0, 0])
+    score32 = score64.astype(np.float32)
+    assert float(score32[0]) < cutoff                         # the rounding really does cross the cutoff
+    m, arr = inherited_view(pairs, orig, scored, score32, label, pred)
+    assert list(arr["pred_inh"]) == [True, True, True, False, False]
+    assert (m["tp"], m["fn"], m["fp"]) == (3, 0, 0) and m["tpr"] == 1.0
 
 
 def test_inherited_equals_orig_without_removals():
@@ -151,14 +170,20 @@ def test_inherited_equals_orig_without_removals():
     scored = np.ones(len(orig), dtype=bool)
     score = rng.random(len(orig))
     label = rng.integers(0, 2, size=len(orig))
-    m, arr = inherited_view(pairs, orig, scored, score, label, 0.5)
     edge_scores = pd.DataFrame({"score": score, "label": label, "time": np.arange(len(orig))})
     base_test = pd.DataFrame({"label": label}, index=orig)
     mo, ao = orig_view(edge_scores, orig, base_test, 0.5)
-    for k in ("auc", "ap", "tp", "fp", "fn", "tn"):
+    assert ao["score"].dtype == np.float64                     # stored at full precision
+    m, arr = inherited_view(pairs, orig, scored, score, label, ao["pred"])
+    for k in ("auc", "ap", "tp", "fp", "fn", "tn", "tpr", "fpr", "f1"):
         assert m[k] == pytest.approx(mo[k])
     np.testing.assert_allclose(arr["score_inh"], ao["score"])
     assert m["n_inherited"] == 0 and m["n_unresolved"] == 0 and arr["resolved"].all()
+    # and the stored view of such a run is the orig view itself, whatever the recomputation gave
+    m2 = inherited_or_orig(mo, dict(m, auc=0.0, tp=0))
+    assert m2 == dict(mo, n_inherited=0, n_unresolved=0)
+    m_cpr = dict(m, n_removed=3)
+    assert inherited_or_orig(mo, m_cpr) is m_cpr             # a run with removals keeps its own view
 
 
 def test_pair_ids_follow_file_order(tmp_path):
@@ -192,10 +217,13 @@ def test_rescore_adds_view_and_is_idempotent(tmp_path):
     _fake_run(str(runs / "c" / "seed00"), orig, scored, score, label)
     _fake_run(str(runs / "c" / "seed01"), orig, scored, score, label, with_inherited=True)
     _fake_run(str(runs / "c" / "seed02"), orig, scored, score, label, status="failed")
+    _fake_run(str(runs / "b" / "seed00"), orig, np.ones_like(scored), score, label)   # nothing removed
     cmd = [sys.executable, os.path.join(PIK, "pikachu_rescore.py"), "--runs", str(runs), "--csv", str(csv)]
     r = subprocess.run(cmd, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "rescored 1, skipped 2, failed 0" in r.stdout
+    assert "rescored 2, skipped 2, failed 0" in r.stdout
+    rb = json.load(open(runs / "b" / "seed00" / "run.json"))
+    assert rb["metrics"]["inherited"] == {"auc": 0.5, "n_inherited": 0, "n_unresolved": 0}   # = orig + counters
     rec = json.load(open(runs / "c" / "seed00" / "run.json"))
     assert rec["metrics"]["inherited"]["n_inherited"] == 3 and rec["metrics"]["inherited"]["n_unresolved"] == 1
     assert rec["metrics"]["orig"] == {"auc": 0.5} and rec["status"] == "ok"
@@ -204,7 +232,12 @@ def test_rescore_adds_view_and_is_idempotent(tmp_path):
     np.testing.assert_allclose(z["score"], score.astype(np.float32))   # detection outputs untouched
     assert json.load(open(runs / "c" / "seed01" / "run.json"))["metrics"]["inherited"] == {"auc": -1}
     r2 = subprocess.run(cmd, capture_output=True, text=True)
-    assert "rescored 0, skipped 3, failed 0" in r2.stdout
+    assert "rescored 0, skipped 4, failed 0" in r2.stdout
+    # --force recomputes, --shard I/N splits the sorted run directories (b/seed00, c/seed00, c/seed01, c/seed02)
+    r3 = subprocess.run(cmd + ["--force", "--shard", "1/2"], capture_output=True, text=True)
+    assert r3.returncode == 0 and "rescored 1, skipped 1, failed 0" in r3.stdout, r3.stdout + r3.stderr
+    assert "[done] c/seed00" in r3.stdout and "c/seed01" not in r3.stdout.split("[done]")[0]
+    assert "rescored" in json.load(open(runs / "c" / "seed00" / "run.json"))
 
 
 # ----------------------------------------------------------------------------- requirement 7: summary

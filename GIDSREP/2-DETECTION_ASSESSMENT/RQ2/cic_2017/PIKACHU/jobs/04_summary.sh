@@ -10,7 +10,7 @@ set -uo pipefail
 [ -x "$PY" ] || { echo "[ERROR] no Python at $PY"; exit 1; }
 mkdir -p "$PIK_SUMMARY"
 grid_status
-"$PY" "$PIK_DIR/pikachu_rescore.py" --runs "$PIK_RUNS" --csv "$PIK_INPUTS/cic_20.csv" || echo "[WARN] rescore reported failures"
+"$PY" "$PIK_DIR/pikachu_rescore.py" --runs "$PIK_RUNS" --csv "$PIK_INPUTS/cic_20.csv" ${PIK_RESCORE_FLAGS:-} || echo "[WARN] rescore reported failures"
 "$PY" "$PIK_DIR/pikachu_summary.py" --runs "$PIK_RUNS" --embed "$PIK_EMBED" --out "$PIK_SUMMARY" --view orig
 rc=$?
 echo "Finished: $(date) exit=$rc"

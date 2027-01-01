@@ -43,7 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import pikachu_grid as grid  # noqa: E402
-from pikachu_scoring import inherited_view, orig_view, pair_ids, reduced_view  # noqa: E402
+from pikachu_scoring import inherited_or_orig, inherited_view, orig_view, pair_ids, reduced_view  # noqa: E402
 
 DATASET = "cic_20"
 FILE_TAG = "sample"          # main.py's file tag, used in every weight file name
@@ -236,9 +236,10 @@ def stage_detect(a):
         if a.graph == "base" and len(edge_scores) != len(base_df):
             raise SystemExit("base run did not score every original test flow")
         m_orig, arrays = orig_view(edge_scores, graph_orig, base_df, cutoff)
-        # inherited view: a removed flow takes the score of the latest scored flow of its pair before it
+        # inherited view: a removed flow takes the score and verdict of the latest scored flow of its pair before it
         m_inh, arr_inh = inherited_view(_pair_ids(base_csv), arrays["orig_index"], arrays["scored"],
-                                        arrays["score"], arrays["label"], cutoff)
+                                        arrays["score"], arrays["label"], arrays["pred"])
+        m_inh = inherited_or_orig(m_orig, m_inh)
         arrays.update(arr_inh)
 
         # 6. outputs: compact per-flow scores, metrics, run record; drop PIKACHU's large CSV

@@ -20,7 +20,14 @@ For the base graph the three views are identical.
 
 The cutoff is the one PIKACHU itself selects in calculate_performance_metrics (the threshold that
 balances TPR and FPR on the test scores, see PIKACHU_CHANGES.md). Threshold-free AUC and AP are the
-primary metrics; the threshold metrics use the same cutoff in both views.
+primary metrics; the threshold metrics use the same cutoff in all views.
+
+Precision: the verdict of a scored flow is decided once, in orig_view, on the float64 scores. inherited_view
+copies verdicts (a flow's own, or its live edge's) and never re-applies the cutoff, and the per-flow scores
+are stored as float64. PIKACHU's cutoff sits on a block of tied attack scores (about 246,000 flows of one value
+on CIC-IDS), so thresholding a rounded copy of the scores flips the whole block: with float32 scores the base
+graph's inherited TPR came out 0.55 instead of 0.99 in most seeds (found 2027-01-01). For a run that removed
+nothing, inherited_or_orig returns the orig metrics as the inherited view, which they equal by definition.
 """
 import numpy as np
 import pandas as pd
@@ -82,7 +89,7 @@ def orig_view(edge_scores, graph_orig_index, base_test, cutoff):
     arrays = {
         "orig_index": base_test.index.values.astype(np.int32),  # row of the original CSV (< 2^31)
         "label": label.astype(np.uint8),
-        "score": score_full.astype(np.float32),
+        "score": score_full,  # float64: a float32 copy re-thresholds wrongly (module docstring)
         "scored": (~removed),
         "pred": pred_full,
     }
@@ -91,7 +98,7 @@ def orig_view(edge_scores, graph_orig_index, base_test, cutoff):
     return m, arrays
 
 
-def inherited_view(pair_id_full, orig_index, scored, score, label, cutoff):
+def inherited_view(pair_id_full, orig_index, scored, score, label, pred):
     """Metrics over ALL original test flows with removed flows inheriting from their live edge.
 
     pair_id_full  int array over EVERY row of the original log in log order (row i = original index i):
@@ -100,8 +107,10 @@ def inherited_view(pair_id_full, orig_index, scored, score, label, cutoff):
     scored        bool per test flow: scored by the run (True) or removed by the reduction (False).
     score         float per test flow. Only the scored entries are read.
     label         int per test flow.
-    cutoff        the run's threshold.
-    Returns (metrics dict, arrays dict with score_inh, pred_inh, resolved).
+    pred          bool per test flow: the orig view's verdict (score >= cutoff, decided on the float64 scores).
+                  Only the scored entries are read; a removed flow takes its live edge's verdict. The cutoff is
+                  not re-applied here (module docstring: PIKACHU's cutoff sits on a block of tied scores).
+    Returns (metrics dict, arrays dict with score_inh (float64), pred_inh, resolved).
     """
     pair_id_full = np.asarray(pair_id_full)
     orig_index = np.asarray(orig_index, dtype=np.int64)
@@ -109,23 +118,38 @@ def inherited_view(pair_id_full, orig_index, scored, score, label, cutoff):
     n_full = len(pair_id_full)
     if orig_index.min() < 0 or orig_index.max() >= n_full:
         raise ValueError("orig_index outside the original log")
-    live = np.full(n_full, np.nan)
-    live[orig_index[scored]] = np.asarray(score, dtype=np.float64)[scored]
-    # forward fill within each pair over the whole log, in log order
-    filled = pd.Series(live).groupby(pair_id_full, sort=False).ffill().values
-    inh = filled[orig_index]
+    live_score = np.full(n_full, np.nan)
+    live_pred = np.full(n_full, np.nan)
+    live_score[orig_index[scored]] = np.asarray(score, dtype=np.float64)[scored]
+    live_pred[orig_index[scored]] = np.asarray(pred, dtype=bool)[scored].astype(np.float64)
+    # forward fill within each pair over the whole log, in log order (score and verdict together)
+    filled = pd.DataFrame({"score": live_score, "pred": live_pred}).groupby(pair_id_full, sort=False).ffill()
+    inh = filled["score"].values[orig_index]
+    inh_pred = filled["pred"].values[orig_index]
     resolved = ~np.isnan(inh)
     fill = (np.nanmin(inh) - 1.0) if resolved.any() else 0.0
     score_inh = np.where(resolved, inh, fill)
-    pred_inh = resolved & (score_inh >= cutoff)
+    pred_inh = resolved & (inh_pred == 1.0)
     y = np.asarray(label).astype(np.int64)
     m = binary_metrics(y, score_inh, pred_inh)
     m["n_scored"] = int(scored.sum())
     m["n_removed"] = int((~scored).sum())
     m["n_inherited"] = int((resolved & ~scored).sum())
     m["n_unresolved"] = int((~resolved).sum())
-    arrays = {"score_inh": score_inh.astype(np.float32), "pred_inh": pred_inh, "resolved": resolved}
+    arrays = {"score_inh": score_inh, "pred_inh": pred_inh, "resolved": resolved}
     return m, arrays
+
+
+def inherited_or_orig(m_orig, m_inh):
+    """The inherited view of a run that removed nothing IS its orig view (every flow keeps its own score and
+    verdict), so the orig metrics are returned as the view, with the view's counters. This keeps the two views
+    identical to the last digit also for runs whose stored scores are a rounded copy (float32, before 2027-01)."""
+    if not m_orig or m_inh.get("n_removed", 0) != 0:
+        return m_inh
+    m = dict(m_orig)
+    m["n_inherited"] = 0
+    m["n_unresolved"] = 0
+    return m
 
 
 def pair_ids(csv):
