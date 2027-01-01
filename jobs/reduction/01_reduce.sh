@@ -1,7 +1,8 @@
 #!/bin/bash -l
 # Reduction size baselines: one FAuST technique per array task on the unfused construction graphs
 # of $DATASET (default CLEARSCOPE_E3, override with RED_DATASET). Task i -> TECHNIQUES[i] of
-# common.sh: 0 cpr, 1 nodemerge, 2 pcar, 3 logapprox, 4 winnower, 5 dpr_fd, 6 dpr_sd.
+# common.sh: 0 cpr, 1 nodemerge, 2 pcar, 3 logapprox, 4 winnower, 5 dpr_fd, 6 dpr_sd, 7 fused.
+# The gateway passes no environment, so other datasets use a pinned launcher (01_reduce_theia.sh).
 # Output $RED/$DATASET/<technique>. A task whose reduction_summary.json exists is skipped. A task
 # that finds output without a summary (preempted or killed mid-write) removes that output root and
 # starts over, so a resubmission finishes the array. Epochs of 100,000 events, windows emptied by a technique are written empty

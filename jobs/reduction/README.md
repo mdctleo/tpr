@@ -17,9 +17,11 @@ roots for the detectors. These roots are measurements only.
 - A window a technique empties is written as an empty graph and counted (`empty_windows`), so the
   roots must not be fed to detection runs without handling that.
 - LogGC is not run: it needs the Postgres database and the raw CDM JSON under `/data`.
-- Input per dataset: the unfused construction root in `common.sh` (`unfused_root`), today only
-  `CLEARSCOPE_E3` -> `tdf_exp/prep/kairos_unfused`. Node paths come from
-  `tdf_exp/label_cache/<DATASET>/node_to_paths.pkl`.
+- Input per dataset: the unfused construction root in `common.sh` (`unfused_root`):
+  `CLEARSCOPE_E3` -> `tdf_exp/prep/kairos_unfused` (1 min windows, the paper's Clearscope setting),
+  `THEIA_E3` -> `red_exp/THEIA_E3/unfused` (15 min windows, PIDSMaker's tuned KAIROS Theia setting;
+  built by `00_construct_theia.sh`). Window size does not change node or edge counts; the epochs
+  are event batches across windows. Node paths come from `tdf_exp/label_cache/<DATASET>/node_to_paths.pkl`.
 
 ## Layout
 
@@ -50,8 +52,11 @@ preempted or killed run) is removed and redone. Logs: `slurm-<jobid>_<task>.out`
 
 ## Adding a dataset
 
-Build its unfused construction (Postgres job, as `jobs/pids_tdf_clearscope/01_db_stages.sh` does
-for Clearscope with `--construction.fuse_edge=False --until construction`), add the root to
-`unfused_root` in `common.sh`, make sure `node_to_paths.pkl` exists in the label cache, and submit
-with `RED_DATASET=<DATASET>` in the environment of the launcher (or a copy of it with the dataset
-hard-coded, since the gateway passes no environment).
+`00_construct_theia.sh` is the template: restore the dataset's dump from `data/` into Postgres if
+it is not loaded, run the unfused KAIROS construction (`--construction.fuse_edge=False --until
+construction`, flags from `construction_flags` in `common.sh`) into `red_exp/<DATASET>/unfused`,
+and prime `tdf_exp/label_cache/<DATASET>` (that writes `node_to_paths.pkl`). Add the root and
+flags to `common.sh`, then submit a pinned launcher like `01_reduce_theia.sh` (the gateway passes
+no environment, so `RED_DATASET` is exported inside the launcher). Theia chain, 2027-01-01:
+`00_construct_theia.sh` (normal, 1 GPU, 8 CPUs, 64 GB, 180 min) then `01_reduce_theia.sh`
+(normal, array 0-7, 2 at a time, 4 CPUs, 32 GB, 45 min).
