@@ -1,11 +1,11 @@
 #!/bin/bash -l
 # Step 3 of 4 (CPU, TensorFlow): SEEDS_PER_TASK PiKachu runs of one config per array task, on top of the frozen
 # embedding of its graph. Task t -> config t / TASKS_PER_CONFIG, seeds (t % TASKS_PER_CONFIG) * SEEDS_PER_TASK ..
-# + SEEDS_PER_TASK - 1 (common.sh, 44 configs x 50 seeds, 10 per task = array 0..219), each seed resolved by
+# + SEEDS_PER_TASK - 1 (common.sh, 45 configs x 50 seeds, 10 per task = array 0..224), each seed resolved by
 # pikachu_grid.py. A seed is skipped when its run.json says ok AND records the feature file the grid names for
 # the config now (run_done), so a resubmission resumes and a repointed config reruns in place. The config's
 # feature file must exist before the first run (01_prepare.sh). The trained weights are hashed and deleted
-# (no --keep_weights). Exit 1 if any seed failed. Gateway: standby QoS, 8 CPUs, 80 GB, 4 h per task, after 02_embed.sh.
+# (no --keep_weights). Needs the embedding written by 02_embed.sh. Exit 1 if any seed failed.
 source "${PIK_JOBS:-/depot/antoniob/data/lin1736/tpr/GIDSREP/2-DETECTION_ASSESSMENT/RQ2/cic_2017/PIKACHU/jobs}/common.sh" || exit 1
 set -uo pipefail
 check_env
@@ -24,6 +24,10 @@ for (( k = 0; k < SEEDS_PER_TASK; k++ )); do
     if [ -n "$CFG_FEATURE" ]; then
         [ -s "$PIK_FEATURES/$CFG_FEATURE" ] || { echo "[ERROR] feature file $PIK_FEATURES/$CFG_FEATURE missing; run 01_prepare.sh first"; exit 1; }
         FEAT=(--feature "$CFG_FEATURE" --mode "$CFG_MODE" --dim "$CFG_DIM")
+        if [ -n "${CFG_FEATURE_TEST:-}" ]; then
+            [ -s "$PIK_FEATURES/$CFG_FEATURE_TEST" ] || { echo "[ERROR] feature file $PIK_FEATURES/$CFG_FEATURE_TEST missing; run 01_prepare.sh first"; exit 1; }
+            FEAT+=(--feature_test "$CFG_FEATURE_TEST")
+        fi
     fi
     echo "[run] task=$TASK k=$k index=$IDX config=$CFG_NAME graph=$CFG_GRAPH seed=$CFG_SEED run=$RUN ($(date +%T))"
     s=$(date +%s)

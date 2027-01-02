@@ -3,7 +3,7 @@
 pikachu_grid.py
 ===============
 The PIKACHU experiment grid, mirroring EULER's gids_n50.sh / gids_n50_temporal.sh / gids_n50_cpr.sh:
-44 configurations x 50 seeds = 2,200 runs (grid index = config * 50 + seed).
+45 configurations x 50 seeds = 2,250 runs (grid index = config * 50 + seed).
 
 Paradigm: a reduction technique produces the graph PIKACHU trains and scores on. Every per-edge feature
 is computed from the ORIGINAL graph (cic_20.csv, Monday training flows, every directed pair) and attached
@@ -23,9 +23,11 @@ Feature files (produced by 01_prepare.sh, names in FEATURE_FILES), all computed 
 
 Configs: base, base_red (Base+Red: original graph + (first, last, count) of the original graph),
 tdf_b*_d*, hist*, q* on the original graph. cpr_base, cpr_tdf_pre, cpr_tdf_post, cpr_hist100, cpr_q100,
-cpr_red on the CPR graph with the original-graph features.
+cpr_red on the CPR graph with the original-graph features. tdf_split_b100_d100: the original graph
+with two TDF files, tdf_b100_base.pkl for the training rows and tdf_b100_base_test.pkl (fitted on
+the scored snapshots, pikachu_features.py --rows test) for the scored flows (`feature_test`).
 
-Runs: 50 seeds per config, 10 consecutive seeds of one config per 03_detect.sh array task (220 tasks,
+Runs: 50 seeds per config, 10 consecutive seeds of one config per 03_detect.sh array task (225 tasks,
 jobs/common.sh). Every run records three metric views (pikachu_scoring.py): reduced (scored flows only),
 orig (all original test flows, removed = not flagged) and inherited (removed flows take the verdict of the
 kept flow CPR merged them into). Run status and the tasks to resubmit: grid_status in jobs/common.sh,
@@ -45,13 +47,14 @@ N_SEEDS = 50
 DIM = 100  # PIKACHU embedding dimension (main.py -k / run_pikachu_experiments.sh DIM=100)
 
 # (name, family, graph, feature file or None, feature mode, feature dim used by the detector,
-#  orig_view (score the original test flows, removed = not flagged))
+#  orig_view (score the original test flows, removed = not flagged),
+#  feature_test: feature file read for the scored flows instead of `feature` (None = same file))
 _CONFIGS = []
 
 
-def _add(name, family, graph, feat, mode, dim, orig_view):
+def _add(name, family, graph, feat, mode, dim, orig_view, feature_test=None):
     _CONFIGS.append(dict(name=name, family=family, graph=graph, feature=feat, mode=mode,
-                         dim=dim, orig_view=orig_view))
+                         dim=dim, orig_view=orig_view, feature_test=feature_test))
 
 
 _add("base", "main", "base", None, None, 0, False)
@@ -70,6 +73,8 @@ _add("cpr_hist100", "cpr", "cpr", "hist100_base.pkl", "hist", 100, True)
 _add("cpr_q100", "cpr", "cpr", "q100_base.pkl", "quantiles", 101, True)
 _add("cpr_red", "cpr", "cpr", "red_base.pkl", "red", 3, True)
 _add("cpr_tdf_pre_b100_d100", "cpr", "cpr", "tdf_pre_b100_cpr.pkl", "tdf", 100, True)
+# TDF fitted on each period's own snapshots: Monday fit for the training rows, test-period fit for the scored flows
+_add("tdf_split_b100_d100", "main", "base", "tdf_b100_base.pkl", "tdf", 100, False, feature_test="tdf_b100_base_test.pkl")
 
 CONFIGS = _CONFIGS
 
@@ -81,10 +86,11 @@ FEATURE_SPECS += [
     ("red_base.pkl", "base", "--mode red"),
     ("tdf_post_b100_cpr.pkl", "cpr", "--mode tdf --bound 100"),                       # fitted after CPR
     ("tdf_pre_b100_cpr.pkl", "base", "--mode tdf --bound 100 --keep_keys_csv __CPR__"),   # Algorithm 1: before CPR
+    ("tdf_b100_base_test.pkl", "base", "--mode tdf --bound 100 --rows test"),               # fitted on the scored snapshots
 ]
 GRAPHS = ["base", "cpr"]
 GRAPH_CSV = {"base": "cic_20.csv", "cpr": "cic_20_cpr.csv"}
-FEATURE_FILES = sorted({c["feature"] for c in CONFIGS if c["feature"]})
+FEATURE_FILES = sorted({c["feature"] for c in CONFIGS if c["feature"]} | {c["feature_test"] for c in CONFIGS if c["feature_test"]})
 
 
 def ranges(idx):
@@ -128,10 +134,11 @@ def resolve(idx):
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "list"
     if cmd == "list":
-        print(f"{'#':>3} {'config':28} {'family':9} {'graph':6} {'feature':26} {'dim':>4} orig array")
+        print(f"{'#':>3} {'config':28} {'family':9} {'graph':6} {'feature':26} {'dim':>4} orig array  feature_test")
         for i, c in enumerate(CONFIGS):
             print(f"{i:>3} {c['name']:28} {c['family']:9} {c['graph']:6} {str(c['feature']):26} "
-                  f"{c['dim']:>4} {'yes' if c['orig_view'] else '   '} {i * N_SEEDS}-{i * N_SEEDS + N_SEEDS - 1}")
+                  f"{c['dim']:>4} {'yes' if c['orig_view'] else '   '} {i * N_SEEDS}-{i * N_SEEDS + N_SEEDS - 1}"
+                  f"  {c['feature_test'] or ''}")
         print(f"\n{len(CONFIGS)} configs x {N_SEEDS} seeds = {len(CONFIGS) * N_SEEDS} runs "
               f"(array 0-{len(CONFIGS) * N_SEEDS - 1})")
     elif cmd == "resolve":
@@ -139,6 +146,7 @@ def main():
         print(f"CFG_NAME={c['name']}")
         print(f"CFG_GRAPH={c['graph']}")
         print(f"CFG_FEATURE={c['feature'] or ''}")
+        print(f"CFG_FEATURE_TEST={c['feature_test'] or ''}")
         print(f"CFG_MODE={c['mode'] or ''}")
         print(f"CFG_DIM={c['dim']}")
         print(f"CFG_ORIG_VIEW={'1' if c['orig_view'] else '0'}")

@@ -7,6 +7,7 @@ feature guard) through a shell harness with a stub pikachu_run.py. No TensorFlow
     python -m pytest tests/test_pikachu_grid.py -q -p no:cacheprovider
 """
 import json
+import pickle
 import os
 import stat
 import subprocess
@@ -28,11 +29,12 @@ from pikachu_scoring import inherited_or_orig, inherited_view, orig_view, pair_i
 # ----------------------------------------------------------------------------- requirement 1: grid
 def test_grid_shape_and_paradigm():
     names = [c["name"] for c in grid.CONFIGS]
-    assert len(names) == 44 and len(set(names)) == 44
+    assert len(names) == 45 and len(set(names)) == 45
     assert "red" not in names and names[:3] == ["base", "base_red", "tdf_b5_d20"]
+    assert names[-1] == "tdf_split_b100_d100"   # appended: every earlier index keeps its meaning
     by = {c["name"]: c for c in grid.CONFIGS}
     assert by["base_red"] == dict(name="base_red", family="main", graph="base", feature="red_base.pkl",
-                                  mode="red", dim=3, orig_view=False)
+                                  mode="red", dim=3, orig_view=False, feature_test=None)
     assert by["cpr_red"]["feature"] == "red_base.pkl" and by["cpr_red"]["dim"] == 3
     assert by["cpr_hist100"]["feature"] == "hist100_base.pkl" and by["cpr_hist100"]["dim"] == 100
     assert by["cpr_q100"]["feature"] == "q100_base.pkl" and by["cpr_q100"]["dim"] == 101
@@ -50,7 +52,7 @@ def test_grid_shape_and_paradigm():
     for gone in ("hist100_cpr.pkl", "q100_cpr.pkl", "red_cpr.pkl"):
         assert gone not in spec_csv and gone not in grid.FEATURE_FILES
     assert "BASE+RED graph" not in grid.__doc__
-    for word in ("10 consecutive seeds", "220 tasks", "reduced", "orig", "inherited", "grid_status"):
+    for word in ("10 consecutive seeds", "225 tasks", "reduced", "orig", "inherited", "grid_status"):
         assert word in grid.__doc__, word
     assert not hasattr(grid, "run_status")   # one status report only: grid_status in jobs/common.sh
 
@@ -67,10 +69,60 @@ def test_unchanged_configs_keep_definition():
         c = by[n]
         assert (c["graph"], c["feature"], c["mode"], c["dim"]) == (g, f, m, d), n
     names = [c["name"] for c in grid.CONFIGS]
-    tdf = [n for n in names if n.startswith("tdf_")]
+    tdf = [n for n in names if n.startswith("tdf_b")]
     assert tdf == [f"tdf_b{b}_d{d}" for b in (5, 10, 100) for d in (20, 40, 60, 80, 100, 200, 500, 1000)]
     assert names.index("cpr_base") < names.index("cpr_tdf_post_b100_d100") < names.index("cpr_hist100") \
         < names.index("cpr_q100") < names.index("cpr_red") < names.index("cpr_tdf_pre_b100_d100")
+
+
+def test_split_config_reads_test_fit_for_scoring():
+    """tdf_split_b100_d100: original graph, Monday TDF for the training rows, test-period TDF for the scored
+    flows; no other config names a second feature file; the test fit is built from the original log."""
+    by = {c["name"]: c for c in grid.CONFIGS}
+    c = by["tdf_split_b100_d100"]
+    assert (c["family"], c["graph"], c["feature"], c["mode"], c["dim"], c["orig_view"]) == \
+        ("main", "base", "tdf_b100_base.pkl", "tdf", 100, False)
+    assert c["feature_test"] == "tdf_b100_base_test.pkl"
+    assert all(cc["feature_test"] is None for cc in grid.CONFIGS if cc["name"] != "tdf_split_b100_d100")
+    spec = {name: (csv, extra) for name, csv, extra in grid.FEATURE_SPECS}
+    assert spec["tdf_b100_base_test.pkl"] == ("base", "--mode tdf --bound 100 --rows test")
+    assert "tdf_b100_base_test.pkl" in grid.FEATURE_FILES and "tdf_b100_base.pkl" in grid.FEATURE_FILES
+    assert grid.config_indices(["tdf_split_b100_d100"]) == list(range(2200, 2250))
+    out = subprocess.run([sys.executable, os.path.join(PIK, "pikachu_grid.py"), "resolve", "2200"],
+                         capture_output=True, text=True)
+    assert "CFG_NAME=tdf_split_b100_d100" in out.stdout and "CFG_FEATURE_TEST=tdf_b100_base_test.pkl" in out.stdout
+    out = subprocess.run([sys.executable, os.path.join(PIK, "pikachu_grid.py"), "resolve", "0"],
+                         capture_output=True, text=True)
+    assert "CFG_FEATURE_TEST=\n" in out.stdout   # empty for a config without a second file
+
+
+def test_features_rows_test_fits_on_the_scored_snapshots(tmp_path):
+    """pikachu_features.py --rows test: the fit uses exactly the snapshots after the first --trainwin ids;
+    --rows train (the default) the first --trainwin ones."""
+    csv = tmp_path / "cic_20.csv"
+    rows, t = [], 0
+    for s in range(4):                       # snapshots 0-1 train, 2-3 test with trainwin 2
+        pairs = [("10.0.0.1", "10.0.1.1")] * 14 if s < 2 else [("10.0.0.1", "10.0.1.1")] * 14 + [("10.0.0.9", "10.0.1.1")] * 14
+        for (a, b) in pairs:
+            rows.append((t, a, b, 0, s))
+            t += 1
+    pd.DataFrame(rows, columns=["timestamp", "src_computer", "dst_computer", "label", "snapshot"]).to_csv(csv)
+    outs = {}
+    for which in ("train", "test"):
+        out = tmp_path / f"q_{which}.pkl"
+        r = subprocess.run([sys.executable, os.path.join(PIK, "pikachu_features.py"), "--csv", str(csv), "--mode",
+                            "quantiles", "--uniform", "3", "--output", str(out), "--trainwin", "2", "--rows", which],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+        raw = pickle.load(open(out, "rb"))
+        outs[which] = (raw, raw["metadata"])
+        assert json.load(open(str(out) + ".json"))["rows"] == which
+    tr, trm = outs["train"]
+    te, tem = outs["test"]
+    assert trm["rows"] == "train" and trm["fit_snapshot_ids"] == [0, 1] and trm["fit_rows"] == 28
+    assert tem["rows"] == "test" and tem["fit_snapshot_ids"] == [2, 3] and tem["fit_rows"] == 56
+    assert set(tr["kde_dict"]) == {("10.0.0.1", "10.0.1.1")}                      # the pair seen in training
+    assert set(te["kde_dict"]) == {("10.0.0.1", "10.0.1.1"), ("10.0.0.9", "10.0.1.1")}   # plus the test-only pair
 
 
 def test_grid_cli(tmp_path):
@@ -321,10 +373,10 @@ def _detect(env, task, **extra):
 def test_task_mapping_and_packing(harness):
     root, env, log = harness
     r = subprocess.run(["bash", "-c", 'source "$PIK_JOBS/common.sh" && echo $N_TASKS $TASKS_PER_CONFIG && '
-                        'grid_index 0 0 && grid_index 0 9 && grid_index 1 0 && grid_index 219 9 && grid_index 7 3'],
+                        'grid_index 0 0 && grid_index 0 9 && grid_index 1 0 && grid_index 224 9 && grid_index 7 3'],
                        env=env, capture_output=True, text=True)
     out = r.stdout.split()[-7:]
-    assert out == ["220", "5", "0", "9", "10", "2199", "73"], r.stdout + r.stderr
+    assert out == ["225", "5", "0", "9", "10", "2249", "73"], r.stdout + r.stderr
     r = subprocess.run(["bash", "-c", 'source "$PIK_JOBS/common.sh"'], env=dict(env, N_SEEDS="7"), capture_output=True, text=True)
     assert r.returncode != 0 and "not a multiple" in r.stdout + r.stderr
 
@@ -364,3 +416,24 @@ def test_detect_fails_without_feature_file_and_on_failed_seed(harness):
     r = _detect(env, 0)                       # resubmission: seed 0 skipped, seed 1 rerun
     assert r.returncode == 0 and r.stdout.count("[skip]") == 1 and log.read_text().splitlines()[-1] == "base 1 None"
 
+
+
+def test_detect_passes_the_test_feature_of_the_split_config(harness):
+    root, env, log = harness
+    env = dict(env, SEEDS_PER_TASK="2", N_SEEDS="4")   # 2 tasks per config: config 44 -> tasks 88, 89
+    (root / "features" / "tdf_b100_base.pkl").write_bytes(b"x")
+    r = _detect(env, 88)                      # the test-period file is missing
+    assert r.returncode != 0 and "tdf_b100_base_test.pkl missing" in r.stdout
+    assert not log.exists()
+    (root / "features" / "tdf_b100_base_test.pkl").write_bytes(b"x")
+    r = _detect(env, 88)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log.read_text().splitlines() == ["tdf_split_b100_d100 0 tdf_b100_base.pkl", "tdf_split_b100_d100 1 tdf_b100_base.pkl"]
+    argv = json.load(open(root / "runs" / "tdf_split_b100_d100" / "seed00" / "run.json"))["argv"]
+    assert argv[argv.index("--feature_test") + 1] == "tdf_b100_base_test.pkl"
+    assert argv[argv.index("--feature") + 1] == "tdf_b100_base.pkl" and argv[argv.index("--dim") + 1] == "100"
+    # a config without a second file passes no --feature_test
+    (root / "features" / "red_base.pkl").write_bytes(b"x")
+    r = _detect(env, 2)
+    assert r.returncode == 0
+    assert "--feature_test" not in json.load(open(root / "runs" / "base_red" / "seed00" / "run.json"))["argv"]

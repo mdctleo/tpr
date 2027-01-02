@@ -22,6 +22,10 @@ Modes
 
 Eligibility (tdf, hist, quantiles): more than --min_ts (10) training events, as EULER.
 
+--rows test fits on the other snapshots instead (every snapshot after the first --trainwin ids, the
+period PIKACHU scores), with the same eligibility rule over those rows. This is the test-period
+feature of the tdf_split_* configs: training rows keep the Monday fit, scored flows read this one.
+
 --keep_keys_csv restricts the edges to those present in another CSV's training rows. This is the
 Algorithm 1 (pre-reduction) TDF for the CPR family: the fit uses the UNREDUCED events of every edge
 the reduction keeps (--csv = cic_20.csv, --keep_keys_csv = the CPR-reduced cic_20).
@@ -57,6 +61,18 @@ def training_rows(df, trainwin):
     ids = pd.unique(df["snapshot"].values)
     train_ids = ids[:trainwin]
     return df[df["snapshot"].isin(train_ids)], train_ids
+
+
+def test_rows(df, trainwin):
+    """Rows of every snapshot after the first `trainwin` ids (main.py's graphs[trainwin:])."""
+    ids = pd.unique(df["snapshot"].values)
+    train_ids = ids[:trainwin]
+    return df[~df["snapshot"].isin(train_ids)], ids[trainwin:]
+
+
+def select_rows(df, trainwin, rows):
+    """(rows, snapshot ids) of the fitting period: 'train' or 'test'."""
+    return training_rows(df, trainwin) if rows == "train" else test_rows(df, trainwin)
 
 
 def directed_timestamps(rows):
@@ -120,7 +136,9 @@ def main():
     ap.add_argument("--trainwin", type=int, default=25)
     ap.add_argument("--tr_end", type=float, default=TR_END_DEFAULT)
     ap.add_argument("--min_ts", type=int, default=10)
-    ap.add_argument("--keep_keys_csv", default=None, help="restrict edges to those in this CSV's training rows")
+    ap.add_argument("--keep_keys_csv", default=None, help="restrict edges to those in this CSV's rows of the same period")
+    ap.add_argument("--rows", choices=["train", "test"], default="train",
+                    help="fitting period: the first --trainwin snapshots (train) or every later snapshot (test)")
     ap.add_argument("--bound", type=int, default=100, help="[tdf] DPGMM upper bound b")
     ap.add_argument("--retain", type=float, default=tdf.DEFAULT_RETAIN)
     ap.add_argument("--downsample", type=int, default=tdf.DEFAULT_DOWNSAMPLE)
@@ -135,16 +153,16 @@ def main():
     t_all = time.time()
 
     df = pd.read_csv(a.csv, usecols=["timestamp", "src_computer", "dst_computer", "snapshot"])
-    rows, train_ids = training_rows(df, a.trainwin)
+    rows, fit_ids = select_rows(df, a.trainwin, a.rows)
     ts_by_key = directed_timestamps(rows)
     if a.keep_keys_csv:
         kdf = pd.read_csv(a.keep_keys_csv, usecols=["timestamp", "src_computer", "dst_computer", "snapshot"])
-        kept = set(directed_timestamps(training_rows(kdf, a.trainwin)[0]).keys())
+        kept = set(directed_timestamps(select_rows(kdf, a.trainwin, a.rows)[0]).keys())
         ts_by_key = {k: v for k, v in ts_by_key.items() if k in kept}
     n_keys_all = len(ts_by_key)
     meta = {
-        "csv": os.path.abspath(a.csv), "mode": a.mode, "trainwin": a.trainwin,
-        "train_snapshot_ids": [int(x) for x in train_ids], "train_rows": int(len(rows)),
+        "csv": os.path.abspath(a.csv), "mode": a.mode, "trainwin": a.trainwin, "rows": a.rows,
+        "fit_snapshot_ids": [int(x) for x in fit_ids], "fit_rows": int(len(rows)),
         "keep_keys_csv": os.path.abspath(a.keep_keys_csv) if a.keep_keys_csv else None,
         "min_ts": a.min_ts, "tr_end": a.tr_end, "n_keys_candidates": n_keys_all,
         "created": datetime.now().isoformat(timespec="seconds"), "source": "pikachu_features.py",
@@ -169,7 +187,7 @@ def main():
 
     gaps = gaps_of(ts_by_key, a.min_ts)
     if not gaps:
-        raise SystemExit("no edge has enough training events")
+        raise SystemExit(f"no edge has enough {a.rows} events")
 
     if a.mode == "tdf":
         tdf_dict, counts, fit_s = build_tdf(gaps, a.bound, a.n_jobs, a.retain, a.downsample, a.seed, a.max_iter)

@@ -205,10 +205,10 @@ class AnomalyDetectionGPU(AnomalyDetection):
         hv = torch.as_tensor([pos_in_H[v] for v in vs], dtype=torch.int64, device=self.device)
         Hu = H[hu]
         Hv = H[hv]
-        if self.kde_dict is not None:
-            ku = np.stack([_lookup_kde(u, v, self.kde_dict, self.reverse_node_map, self.kde_zero)
+        if self.kde_dict_score is not None:
+            ku = np.stack([_lookup_kde(u, v, self.kde_dict_score, self.reverse_node_map, self.kde_zero)
                            for u, v in zip(us, vs)])
-            kv = np.stack([_lookup_kde(v, u, self.kde_dict, self.reverse_node_map, self.kde_zero)
+            kv = np.stack([_lookup_kde(v, u, self.kde_dict_score, self.reverse_node_map, self.kde_zero)
                            for u, v in zip(us, vs)])
             ku_t = torch.as_tensor(ku).to(self.device)
             kv_t = torch.as_tensor(kv).to(self.device)

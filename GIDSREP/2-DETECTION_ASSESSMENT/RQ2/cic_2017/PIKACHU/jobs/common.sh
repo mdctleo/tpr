@@ -1,12 +1,11 @@
 #!/bin/bash
 # Shared settings of the PiKachu CIC-IDS 2017 grid on Gilbreth (NDSS'27 rebuttal; counterpart of the
 # EULER gids_n50* runs and of jobs/pids_tdf_clearscope for KAIROS). Sourced by 01_prepare.sh ..
-# 04_summary.sh, which are argument-free so the gateway can submit them from the checkout root.
-# Every variable has a default for the cluster; the local smoke test overrides them from the environment.
-# Slurm runs a copy of the batch script from its spool directory, so the launchers source this file by
-# its path on the cluster (override: PIK_JOBS), never relative to $0 or BASH_SOURCE.
+# 04_summary.sh, which are argument-free. Every variable has a default for the cluster; the local smoke
+# test overrides them from the environment. The step scripts source this file by its absolute path
+# (override: PIK_JOBS), never relative to $0 or BASH_SOURCE.
 #
-# Grid: pikachu_grid.py (44 configs, grid index = config * 50 + seed). Seeds 0..N_SEEDS-1 of every config are run,
+# Grid: pikachu_grid.py (45 configs, grid index = config * 50 + seed). Seeds 0..N_SEEDS-1 of every config are run,
 # SEEDS_PER_TASK consecutive seeds of one config per 03_detect.sh array task (N_SEEDS must be a multiple):
 #   task t -> config t / TASKS_PER_CONFIG, seeds (t % TASKS_PER_CONFIG) * SEEDS_PER_TASK .. + SEEDS_PER_TASK - 1
 # A run is skipped when its run.json says ok AND records the feature file the grid names for its config now
@@ -27,10 +26,10 @@ PY=${PY:-$PIK_ENV/bin/python}
 N_SEEDS=${N_SEEDS:-50}                                # seeds 0..N_SEEDS-1 of every config
 SEEDS_PER_TASK=${SEEDS_PER_TASK:-10}                  # consecutive seeds of one config per 03_detect.sh task
 GRID_SEEDS=50                                         # pikachu_grid.py N_SEEDS: seeds per config in the grid numbering
-N_CONFIGS=44
+N_CONFIGS=45
 [ $(( N_SEEDS % SEEDS_PER_TASK )) -eq 0 ] || { echo "[ERROR] N_SEEDS=$N_SEEDS is not a multiple of SEEDS_PER_TASK=$SEEDS_PER_TASK"; exit 1; }
 TASKS_PER_CONFIG=$(( N_SEEDS / SEEDS_PER_TASK ))
-N_TASKS=$(( N_CONFIGS * TASKS_PER_CONFIG ))           # 03_detect.sh array 0..N_TASKS-1 (220 for 50 seeds, 10 per task)
+N_TASKS=$(( N_CONFIGS * TASKS_PER_CONFIG ))           # 03_detect.sh array 0..N_TASKS-1 (225 for 50 seeds, 10 per task)
 
 # PiKachu parameters (collaborator's run_pikachu_experiments.sh: DIM=100, TRAINWIN=25, EPOCHS=50, ITER=10, LR=0.001, SUPPORT=15)
 PIK_TRAINWIN=${PIK_TRAINWIN:-25}

@@ -115,13 +115,18 @@ def _score_graph_worker(task):
     )
 
 class AnomalyDetection:
-    def __init__(self, args, node_list, node_map, node_embeddings, idx, kde_dict=None):
+    def __init__(self, args, node_list, node_map, node_embeddings, idx, kde_dict=None, kde_dict_test=None):
         self.args = args
         self.node_list = node_list
         self.node_map = node_map
         self.node_embeddings = node_embeddings
         self.idx = idx
-        self.kde_dict = kde_dict
+        self.kde_dict = kde_dict                # feature of the training rows (get_train_edges)
+        # feature of the scored flows: kde_dict_test when given (fitted on the scored period), else kde_dict
+        if kde_dict_test is not None and not kde_dict:
+            raise ValueError("kde_dict_test needs kde_dict (the training rows' feature)")
+        self.kde_dict_test = kde_dict_test
+        self.kde_dict_score = kde_dict_test if kde_dict_test is not None else kde_dict
         self.train_seconds = None   # set by anomaly_detection (edge-probability weights)
         self.score_seconds = None   # set by anomaly_detection (per-snapshot scoring)
         # Build reverse map: int_id → ip_str
@@ -131,6 +136,11 @@ class AnomalyDetection:
             self.kde_dim = len(sample_vec)
             self.kde_zero = np.zeros(self.kde_dim, dtype=np.float32)
             print(f"  KDE enabled: dim={self.kde_dim}, edges={len(kde_dict)}")
+            if kde_dict_test is not None:
+                test_dim = len(next(iter(kde_dict_test.values()))) if kde_dict_test else self.kde_dim
+                if test_dim != self.kde_dim:
+                    raise ValueError(f"kde_dict_test has dim {test_dim}, kde_dict {self.kde_dim}")
+                print(f"  KDE scoring feature: separate file, edges={len(kde_dict_test)}")
         else:
             self.kde_dim = 0
             self.kde_zero = None
@@ -326,7 +336,7 @@ class AnomalyDetection:
 
                 graph_tuple = [
                     (w, self.node_embeddings[self.args.trainwin + idx], self.node_list, G,
-                     self.kde_dict, self.reverse_node_map, self.kde_dim, self.kde_zero)
+                     self.kde_dict_score, self.reverse_node_map, self.kde_dim, self.kde_zero)
                     for idx, G in enumerate(graphs[self.args.trainwin:])
                 ]
                 te_time = timer()

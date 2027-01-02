@@ -15,7 +15,8 @@ vectors when a memory update happened to have as many rows as the TGN batch.
 
 Vectors come from RKHSVectorLoader, which reads TDF component files (rebuilt with
 Eq. 17-20 at d = kde_params.rkhs_dim) or legacy vector files, optionally z-scored
-(kde_params.normalize).
+(kde_params.normalize). With kde_params.split_vectors the loader holds one table per
+split (train, val, test) and serves the table of the phase the run is in.
 """
 
 import logging
@@ -60,6 +61,7 @@ class PrecomputedKDETimeEncoder(nn.Module):
         device: Optional[torch.device] = None,
         normalize: Optional[str] = None,
         integration: str = "replace",
+        split_vectors: bool = False,
     ):
         super().__init__()
         self.out_channels = out_channels
@@ -73,7 +75,8 @@ class PrecomputedKDETimeEncoder(nn.Module):
         if dataset_name is not None:
             try:
                 self.rkhs_loader = RKHSVectorLoader(dataset_name, kde_vectors_dir,
-                                                    rkhs_dim=rkhs_dim, normalize=normalize)
+                                                    rkhs_dim=rkhs_dim, normalize=normalize,
+                                                    split_vectors=split_vectors)
                 if len(self.rkhs_loader) > 0:
                     logger.info(f"Loaded {len(self.rkhs_loader)} feature vectors for {dataset_name}")
                     _kde_state['stats']['edges_with_kde'] = len(self.rkhs_loader)
@@ -155,6 +158,7 @@ def patch_for_kde_time_encoding(cfg) -> bool:
         rkhs_dim = kde_params.get('rkhs_dim', 20)
         normalize = kde_params.get('normalize', None) or 'zscore'
         integration = (kde_params.get('integration', None) or 'replace').lower()
+        split_vectors = bool(kde_params.get('split_vectors', False))
 
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         kde_vectors_dir = kde_params.get('kde_vectors_dir', 'kde_vectors')
@@ -166,6 +170,7 @@ def patch_for_kde_time_encoding(cfg) -> bool:
         logger.info(f"  rkhs_dim (d): {rkhs_dim}")
         logger.info(f"  normalize: {normalize}")
         logger.info(f"  integration: {integration}")
+        logger.info(f"  split_vectors: {split_vectors}")
         logger.info(f"  vectors dir: {kde_vectors_dir}")
 
         _kde_state['dataset_name'] = dataset_name
@@ -186,6 +191,7 @@ def patch_for_kde_time_encoding(cfg) -> bool:
                     device=_kde_state.get('device', torch.device('cpu')),
                     normalize=normalize,
                     integration=integration,
+                    split_vectors=split_vectors,
                 )
                 self.out_channels = out_channels
 

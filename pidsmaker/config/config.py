@@ -1645,6 +1645,7 @@ TASK_ARGS = {
         "use_summary_stats": Arg(bool, desc="Use simple (first_ts, last_ts, count) summary vectors instead of KDE/DPGMM. Applied to ALL edges (no min_occurrences filter)."),
         "normalize": Arg(str, desc="How loaded vectors enter the model: 'zscore' (per-dimension z-score across edges; default when unset) or 'none' (vectors as built, e.g. the l1-normalised TDF vector of Eq. 20)."),
         "integration": Arg(str, desc="How the projected vector enters the TGN edge features: 'replace' (default when unset; it takes the place of the cos(Linear(dt)) time slot on keyed edges) or 'concat' (every edge keeps the time slot and the projected vector, zeros for unkeyed edges, is appended; edge width grows by tgn_time_dim)."),
+        "split_vectors": Arg(bool, desc="Read one feature file per split from kde_vectors_dir/{train,val,test}/ and serve each split's table to the edges processed in that phase (training edges the train table, validation edges the val table, test edges the test table). False: one file serves every lookup."),
         # BayesianGaussianMixtureGPU parameters (used by kde_computation.py offline pipeline)
         "n_components": Arg(int, desc="DP truncation level K (stick-breaking)."),
         "gamma": Arg(float, desc="DP concentration parameter."),

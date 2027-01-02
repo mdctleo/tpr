@@ -106,10 +106,12 @@ sbatch 05_summarize.sh                              # tables in tdf_exp/summary/
 ```
 
 With the argument-free wrappers under `launch/` (run from the checkout root, job log
-`<checkout>/slurm-<jobid>.out`), the time-slot ablation is three submits:
+`<checkout>/slurm-<jobid>.out`), the time-slot ablation has three launchers:
 `03_features_kairos.sh` (builds `gr_tdf_perm_b100`, re-runs the checks), `04_ablation_smoke.sh`
 (1-epoch gr_notime and gr_tdf_concat, seed 0, into `tdf_exp/smoke/`) and `04_ablation.sh`
-(array of 20 = indices 190-209).
+(array of 20 = indices 190-209). The split-fitted TDF probe has two: `03_split_features_kairos.sh`
+(three fits under `tdf_exp/features/kairos/tdf_split_b100/{train,val,test}`) and `04_split_seed0.sh`
+(array tasks 0,5,10,15 = indices 210,215,220,225: seed 0 of the four `tdf_split_*` configs).
 
 The queue is chosen with `--qos=normal` (at most 2 GPU jobs) or `--qos=standby`; split a range
 into disjoint parts to use both, never two live arrays on the same index. Re-submitting any step
@@ -118,7 +120,7 @@ is safe: finished pieces are skipped (done markers, existing feature files, run.
 `tdf_exp/label_cache`, so the array jobs can run concurrently. `common.sh` is re-read by every
 array task, so upload a changed copy only while no `04_runs.sh` array is pending.
 
-## Runs (42 configs x 5 seeds x 2 detectors = 420, array index -> run in common.sh; KAIROS 0-209)
+## Runs (46 configs x 5 seeds x 2 detectors = 460, array index -> run in common.sh; KAIROS 0-229)
 
 | Family | Configs | Graph (train/val) | Test graph | Feature in the time slot |
 |---|---|---|---|---|
@@ -136,6 +138,10 @@ array task, so upload a changed copy only while no `04_runs.sh` array is pending
 | CPR ablation | gr_tdf_zscore | unfused + CPR | unfused + CPR | gr_tdf_all's TDF, z-scored per dimension (`normalize=zscore`) |
 | CPR ablation | gr_tdf_perm | unfused + CPR | unfused + CPR | gr_tdf_all's vectors reassigned to the keys by a random permutation (`gr_tdf_perm_b100`) |
 | CPR ablation | gr_tdf_concat | unfused + CPR | unfused + CPR | cos(Linear(dt)) kept on every edge, projected TDF appended (`kde_params.integration=concat`), zeros on unkeyed edges |
+| split | tdf_split_b100_d100 | unreduced, fused | unreduced | TDF b=100 d=100 fitted on each split's own days of the unfused graph (train days, graph_2, graph_11+12), keys restricted to the fused graph's edges of that split; each phase reads its own table (`kde_params.split_vectors`), replace |
+| split | tdf_split_b100_d100_concat | unreduced, fused | unreduced | same tables, concat |
+| split | tdf_split_red_b100_d100 | >=10-event keys collapsed per window | unreduced | same tables, replace |
+| split | tdf_split_red_b100_d100_concat | >=10-event keys collapsed per window | unreduced | same tables, concat |
 
 The ablation rows share gr_base's and gr_tdf_all's prep root (`prep/kairos_cpr_all`) and are compared
 with them: gr_notime asks whether the cosine time slot carries signal, gr_tdf_zscore whether the TDF's

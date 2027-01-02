@@ -9,7 +9,9 @@
 #   gr        gr_base | gr_tdf_all | gr_tdf_trainval   (unfused graph + FAuST CPR)
 #   nm        nm_base | nm_tdf_all | nm_tdf_trainval   (unfused graph + NodeMerge)
 #   gr_abl    gr_notime | gr_tdf_zscore | gr_tdf_perm | gr_tdf_concat   (time-slot ablation on the CPR root)
-# 42 configs x 5 seeds x 2 detectors = 420 runs (array indices 0-419; KAIROS 0-209, ORTHRUS 210-419).
+#   split     tdf_split_b100_d100 | tdf_split_b100_d100_concat | tdf_split_red_b100_d100 | tdf_split_red_b100_d100_concat
+#             (TDF fitted on each split's own days, served by run phase; fused or reduced root)
+# 46 configs x 5 seeds x 2 detectors = 460 runs (array indices 0-459; KAIROS 0-229, ORTHRUS 230-459).
 # Each array task re-sources this file, so change it only while no 04_runs.sh array is pending.
 
 PIDS=/depot/antoniob/data/lin1736/tpr
@@ -34,6 +36,10 @@ NM_FEAT=nm_tdf_pre_b$GR_BOUND
 # Control file of the time-slot ablation: the vectors of $GR_FEAT reassigned to the keys by one
 # random permutation (permute_tdf_vectors.py, seed 0): same keys, same vectors, no timing content.
 PERM_FEAT=gr_tdf_perm_b$GR_BOUND
+# Split-fitted TDF of the tdf_split_* configs: one file per split under features/<det>/$SPLIT_FEAT/{train,val,test},
+# each fitted on that split's days of the unfused graph for the keys present in the fused base graph's windows of
+# the same split (03_split_features.sh). A run reads the table of the phase it is in (kde_params.split_vectors).
+SPLIT_FEAT=tdf_split_b$GR_BOUND
 
 CONFIGS=(base red)
 for B in 5 10 100; do for D in 20 40 60 80 100 200 500 1000; do CONFIGS+=("tdf_b${B}_d${D}"); done; done
@@ -46,6 +52,12 @@ CONFIGS+=(nm_base nm_tdf_all nm_tdf_trainval)        # KAIROS 175-189
 #   gr_tdf_perm    gr_tdf_all with the permuted vectors ($PERM_FEAT)
 #   gr_tdf_concat  gr_tdf_all with the vector appended to the time slot instead of replacing it
 CONFIGS+=(gr_notime gr_tdf_zscore gr_tdf_perm gr_tdf_concat)   # KAIROS 190-209
+# TDF fitted on each split's own days ($SPLIT_FEAT), vectors rebuilt at d=100, no z-scoring:
+#   tdf_split_b100_d100            fused base graph (the root of `base`), vector replaces the time slot
+#   tdf_split_b100_d100_concat     same root, vector appended to the time slot
+#   tdf_split_red_b100_d100        reduced root (the root of tdf_b100_d100), replace
+#   tdf_split_red_b100_d100_concat reduced root, concat
+CONFIGS+=(tdf_split_b100_d100 tdf_split_b100_d100_concat tdf_split_red_b100_d100 tdf_split_red_b100_d100_concat)   # KAIROS 210-229
 N_PER_DET=$(( ${#CONFIGS[@]} * ${#SEEDS[@]} ))
 N_TOTAL=$(( N_PER_DET * ${#DETECTORS[@]} ))
 
@@ -131,6 +143,14 @@ config_spec() {
             MODEL=$(tdf_model $det); PREP=$(cpr_root $det all)
             EXTRA="--construction.fuse_edge=False --kde_params.kde_vectors_dir=$(feat_dir $det $GR_FEAT) --kde_params.rkhs_dim=$GR_D --kde_params.normalize=none --kde_params.integration=concat"
             TAINT=$(feat_dir $det $GR_FEAT) ;;
+        tdf_split_b*_d*|tdf_split_red_b*_d*)
+            local rest=${cfg#tdf_split_} root=base integ=""
+            [[ $rest == red_* ]] && { root=reduced; rest=${rest#red_}; }
+            local b=${rest#b}; b=${b%%_*}; local d=${rest#*_d}; d=${d%%_*}
+            [[ $cfg == *_concat ]] && integ=" --kde_params.integration=concat"
+            MODEL=$(tdf_model $det)
+            case $root in base) PREP=$(base_root $det) ;; reduced) PREP=$(reduced_root $det) ;; esac
+            EXTRA="--kde_params.kde_vectors_dir=$(feat_dir $det tdf_split_b$b) --kde_params.rkhs_dim=$d --kde_params.normalize=none --kde_params.split_vectors=True$integ" ;;
         nm_base)
             MODEL=$(base_model $det); PREP=$(nm_root $det all); EXTRA="--construction.fuse_edge=False"
             TAINT=$(feat_dir $det $NM_FEAT) ;;

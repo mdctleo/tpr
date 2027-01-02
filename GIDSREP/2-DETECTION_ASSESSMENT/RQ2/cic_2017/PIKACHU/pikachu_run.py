@@ -22,6 +22,7 @@ directories and the outputs (see PIKACHU_CHANGES.md).
     python pikachu_run.py embed  --graph base --csv_dir DATA --embed_root EMB --seed 0
     python pikachu_run.py detect --graph base --csv_dir DATA --embed_root EMB --feature_dir FEAT \
         --run_dir RUNS/base/seed00 --config base --seed 0 [--feature tdf_b100_base.pkl --mode tdf --dim 100]
+        [--feature_test tdf_b100_base_test.pkl]   (scored flows read this file, training rows --feature)
 """
 import argparse
 import hashlib
@@ -168,7 +169,7 @@ def stage_detect(a):
     if backend not in ("cpu", "gpu"):
         raise SystemExit(f"PIKACHU_BACKEND must be cpu or gpu, got {backend!r}")
     rec = {"config": a.config, "seed": a.seed, "graph": a.graph, "feature": a.feature, "mode": a.mode,
-           "dim": a.dim, "status": "running", "run_dir": run, "host": socket.gethostname(),
+           "dim": a.dim, "feature_test": a.feature_test, "status": "running", "run_dir": run, "host": socket.gethostname(),
            "slurm_job": os.environ.get("SLURM_JOB_ID"), "start": time.strftime("%Y-%m-%d %H:%M:%S"),
            "pikachu_workers": os.environ.get("PIKACHU_WORKERS"), "backend": backend, "stages": {}}
     try:
@@ -204,21 +205,29 @@ def stage_detect(a):
         node_list = [str(v) for k, v in node_map.items()]
         rec["stages"]["build_graphs_s"] = round(time.time() - t, 3)
 
-        # 3. feature (per directed IP pair), concatenated at the edge-probability step
-        kde, finfo = None, None
+        # 3. feature (per directed IP pair), concatenated at the edge-probability step; with --feature_test the
+        #    scored flows read that file instead (training rows keep --feature)
+        kde, finfo, kde_test = None, None, None
         if a.feature:
             t = time.time()
             kde, finfo = load_feature_dict(os.path.join(a.feature_dir, a.feature), d=a.dim)
             rec["stages"]["load_feature_s"] = round(time.time() - t, 3)
             rec["feature_info"] = finfo
+        if a.feature_test:
+            if not a.feature:
+                raise SystemExit("--feature_test needs --feature (the training rows' feature file)")
+            t = time.time()
+            kde_test, tinfo = load_feature_dict(os.path.join(a.feature_dir, a.feature_test), d=a.dim)
+            rec["stages"]["load_feature_test_s"] = round(time.time() - t, 3)
+            rec["feature_test_info"] = tinfo
 
         # 4. edge-probability weights (trained per run with the run's seed) and scoring
         args = pikachu_args(csv, a.trainwin, a.alpha, a.support, a.iter, a.epoch, a.walklen, a.numwalk)
         if backend == "gpu":
             from anomaly_detection_gpu import AnomalyDetectionGPU, device_info
-            ad = AnomalyDetectionGPU(args, node_list, node_map, long_term, idx=0, kde_dict=kde)
+            ad = AnomalyDetectionGPU(args, node_list, node_map, long_term, idx=0, kde_dict=kde, kde_dict_test=kde_test)
         else:
-            ad = AnomalyDetection(args, node_list, node_map, long_term, idx=0, kde_dict=kde)
+            ad = AnomalyDetection(args, node_list, node_map, long_term, idx=0, kde_dict=kde, kde_dict_test=kde_test)
         param = "weights/param_" + DATASET + "_" + FILE_TAG + "_d" + str(DIM) + ("_kde" if kde else "")
         t = time.time()
         edge_scores, pik_metrics = ad.anomaly_detection(graphs, param_file=param)
@@ -323,6 +332,8 @@ def main():
     ap.add_argument("--numwalk", type=int, default=1)
     ap.add_argument("--feature_dir", default=None)
     ap.add_argument("--feature", default=None)
+    ap.add_argument("--feature_test", default=None,
+                    help="feature file read for the scored flows instead of --feature (same dimension)")
     ap.add_argument("--mode", default=None)
     ap.add_argument("--dim", type=int, default=None)
     ap.add_argument("--config", default="base")

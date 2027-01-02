@@ -18,6 +18,7 @@ kde_params:
   feat_inference_dir: ''        # Base artifacts directory containing feat_inference/ (empty = use 'artifacts')
   use_precomputed: false        # Use offline precomputed RKHS vectors
   use_timestamp_diffs: false    # Compute KDE on timestamp differences
+  split_vectors: false          # One feature file per split under kde_vectors_dir/{train,val,test}/, served by run phase
   # BayesianGaussianMixtureGPU parameters (used by kde_computation.py offline pipeline)
   n_components: 100             # DP truncation level K (stick-breaking)
   gamma: 5.0                    # DP concentration parameter

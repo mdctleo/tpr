@@ -261,3 +261,55 @@ def test_compare_not_comparable_exit_2(tmp_path):
     _fake_run(str(tmp_path / "b"), s, [False, True, True], config="other")
     r = _compare(str(tmp_path / "a"), str(tmp_path / "b"))
     assert r.returncode == 2 and "NOT COMPARABLE" in r.stdout
+
+
+# ----------------------------------------------------------------------------- scoring feature of the split config
+def _run_with_test_dict(cls, workdir, seed, data, kde_test):
+    node_map, node_list, graphs, emb, kde = data
+    os.makedirs(os.path.join(workdir, "results"), exist_ok=True)
+    os.makedirs(os.path.join(workdir, "weights"), exist_ok=True)
+    cwd = os.getcwd()
+    os.chdir(workdir)
+    try:
+        random.seed(seed)
+        np.random.seed(seed)
+        ad = cls(make_args(emb.shape[2]), node_list, node_map, emb, idx=0, kde_dict=kde, kde_dict_test=kde_test)
+        random.seed(seed)
+        train_x, _ = ad.get_train_edges(graphs[:ad.args.trainwin], ad.args.support)
+        random.seed(seed)
+        np.random.seed(seed)
+        edge_scores, _ = ad.anomaly_detection(graphs, param_file="weights/param_synth")
+    finally:
+        os.chdir(cwd)
+    return train_x, edge_scores
+
+
+@pytest.mark.parametrize("cls", [AnomalyDetection, AnomalyDetectionGPU])
+def test_test_dict_used_for_scoring_only(tmp_path, cls):
+    """kde_dict_test: the training rows still read kde_dict (identical rows), the scored flows read the
+    test dict (scores change when it differs, and equal the kde_dict run when it is the same dict)."""
+    data = make_dataset(41, with_kde=True)
+    node_map, node_list, graphs, emb, kde = data
+    rng = np.random.RandomState(7)
+    other = {k: rng.rand(len(v)).astype(np.float32) * 5 for k, v in kde.items()}
+    x_plain, es_plain = _run_with_test_dict(cls, str(tmp_path / "plain"), 3, data, None)
+    x_same, es_same = _run_with_test_dict(cls, str(tmp_path / "same"), 3, data, dict(kde))
+    x_other, es_other = _run_with_test_dict(cls, str(tmp_path / "other"), 3, data, other)
+    assert np.array_equal(x_plain, x_same) and np.array_equal(x_plain, x_other)
+    assert np.allclose(es_plain["score"].values, es_same["score"].values, rtol=0, atol=1e-12)
+    assert not np.allclose(es_plain["score"].values, es_other["score"].values, rtol=0, atol=1e-6)
+
+
+def test_test_dict_cpu_gpu_agree_and_validation(tmp_path):
+    data = make_dataset(43, with_kde=True)
+    node_map, node_list, graphs, emb, kde = data
+    rng = np.random.RandomState(9)
+    other = {k: rng.rand(len(v)).astype(np.float32) for k, v in list(kde.items())[::2]}   # half the pairs
+    _, es_a = _run_with_test_dict(AnomalyDetection, str(tmp_path / "cpu"), 5, data, other)
+    _, es_b = _run_with_test_dict(AnomalyDetectionGPU, str(tmp_path / "gpu"), 5, data, other)
+    assert np.allclose(es_a["score"].values, es_b["score"].values, rtol=0, atol=1e-10)
+    with pytest.raises(ValueError):            # a test dict without a training dict
+        AnomalyDetection(make_args(emb.shape[2]), node_list, node_map, emb, idx=0, kde_dict=None, kde_dict_test=other)
+    bad = {k: np.zeros(len(v) + 1, dtype=np.float32) for k, v in kde.items()}
+    with pytest.raises(ValueError):            # dimensions must agree
+        AnomalyDetection(make_args(emb.shape[2]), node_list, node_map, emb, idx=0, kde_dict=kde, kde_dict_test=bad)
