@@ -220,3 +220,6 @@ HyperVision/kde_features*/
 
 # feature-dev records (local working notes, not tracked)
 docs/features/
+
+# Local result notes, not tracked
+docs/results/
