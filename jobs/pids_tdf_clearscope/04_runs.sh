@@ -24,8 +24,8 @@
 #   sbatch --array=0 04_runs.sh 1 0                                        # args: RUNS_PER_TASK OFFSET
 #   sbatch --export=ALL,SMOKE=1 --array=0,10 04_runs.sh                    # 1-epoch check -> tdf_exp/smoke/
 # Never submit two live arrays covering the same index (a task wipes its run dir when it starts).
-# Through the gateway (argument-free scripts): launch/04_ablation.sh (array 0-19 -> indices 190-209)
-# and launch/04_ablation_smoke.sh; the job log is then <checkout>/slurm-<jobid>.out.
+# Argument-free wrappers: launch/04_ablation.sh (array 0-19 -> indices 190-209) and
+# launch/04_ablation_smoke.sh; run from the checkout root, job log <checkout>/slurm-<jobid>.out.
 
 RPT=${1:-1}
 OFFSET=${2:-0}

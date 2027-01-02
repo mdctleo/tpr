@@ -105,8 +105,8 @@ sbatch --array=0-189%2 04_runs.sh                   # KAIROS runs, 2 at a time (
 sbatch 05_summarize.sh                              # tables in tdf_exp/summary/
 ```
 
-Through the research gateway (committed, argument-free scripts run from the checkout root; the
-job log is `<checkout>/slurm-<jobid>.out`), the time-slot ablation is three submits of `launch/`:
+With the argument-free wrappers under `launch/` (run from the checkout root, job log
+`<checkout>/slurm-<jobid>.out`), the time-slot ablation is three submits:
 `03_features_kairos.sh` (builds `gr_tdf_perm_b100`, re-runs the checks), `04_ablation_smoke.sh`
 (1-epoch gr_notime and gr_tdf_concat, seed 0, into `tdf_exp/smoke/`) and `04_ablation.sh`
 (array of 20 = indices 190-209).

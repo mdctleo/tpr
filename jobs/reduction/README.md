@@ -40,15 +40,8 @@ The paper numbers are the `total` block of each technique's `reduction_summary.j
 ## Running
 
 `01_reduce.sh` is an array over the eight techniques (task i -> `TECHNIQUES[i]` in `common.sh`).
-Submitted through the gateway (standby, array 0-7, 1 GPU per task as the gateway requires, 4 CPUs,
-32 GB, 45 min), or by hand from the checkout root:
-
-```
-sbatch -A antoniob --qos=standby -p a100-80gb --gres=gpu:1 -c 4 --mem=32G -t 45 --array=0-7 jobs/reduction/01_reduce.sh
-```
-
 A task whose summary exists is skipped. A task whose output root exists without a summary (a
-preempted or killed run) is removed and redone. Logs: `slurm-<jobid>_<task>.out` in the checkout root.
+preempted or killed run) is removed and redone.
 
 ## TDF storage on top of a technique
 
@@ -75,10 +68,8 @@ to `tdf_edges`, `tdf_components`, `tdf_numbers`, `tdf_bytes_f64`, `tdf_bytes_f32
 raw edge being src, dst, type, time) and `tdf_bytes_f64_retain95` / `_retain90` (the stored components
 re-truncated to 95% / 90% of the weight, the paper's truncation tradeoff). Every array task ends by
 rebuilding the CSV from the stats files present, so once the array is done the CSV is the one file to
-read; `03_tdf_summary.sh` (one short job, both datasets) rebuilds it when the array ran from a commit
-without that step. Gateway shape: normal QoS, array 0-7 two at a time, 1 GPU (unused), 16 CPUs,
-64 GB, 90 min. A task whose stats file exists is skipped; a technique without
-`reduction_summary.json` fails. The detection feature files are not touched: the two options the step
+read; `03_tdf_summary.sh` (both datasets) rebuilds it when the array ran from a commit without that
+step. A task whose stats file exists is skipped; a technique without `reduction_summary.json` fails. The detection feature files are not touched: the two options the step
 uses (`--splits`, `--keep_keys_construction`) default to the detection behaviour.
 
 ## Adding a dataset
@@ -87,7 +78,5 @@ uses (`--splits`, `--keep_keys_construction`) default to the detection behaviour
 it is not loaded, run the unfused KAIROS construction (`--construction.fuse_edge=False --until
 construction`, flags from `construction_flags` in `common.sh`) into `red_exp/<DATASET>/unfused`,
 and prime `tdf_exp/label_cache/<DATASET>` (that writes `node_to_paths.pkl`). Add the root and
-flags to `common.sh`, then submit a pinned launcher like `01_reduce_theia.sh` (the gateway passes
-no environment, so `RED_DATASET` is exported inside the launcher). Theia chain, 2027-01-01:
-`00_construct_theia.sh` (normal, 1 GPU, 8 CPUs, 64 GB, 180 min) then `01_reduce_theia.sh`
-(normal, array 0-7, 2 at a time, 4 CPUs, 32 GB, 45 min).
+flags to `common.sh`, then run a pinned launcher like `01_reduce_theia.sh` (it exports
+`RED_DATASET` before running the shared script).

@@ -1,13 +1,12 @@
 #!/bin/bash -l
-# Theia E3 prerequisites for the reduction size baselines (gateway launcher, no arguments):
+# Theia E3 prerequisites for the reduction size baselines:
 #   a. start Postgres and restore data/theia_e3.dump into database theia_e3 if it is not loaded
 #      (only Clearscope was restored so far; data/ also holds cadets and optc dumps, left alone)
 #   b. unfused KAIROS construction (fuse_edge=False, construction stage only) -> $RED/THEIA_E3/unfused,
 #      the source graphs of 01_reduce_theia.sh (window size from construction_flags in common.sh)
 #   c. prime the ground-truth cache tdf_exp/label_cache/THEIA_E3 (node_to_paths.pkl for nodemerge,
 #      logapprox, winnower; labels for later detection runs) while the database is up
-# Each part is skipped when its result exists, so a resubmission finishes the job. Normal QoS,
-# 1 GPU (required by the gateway, unused), 8 CPUs (pg_restore -j 4), 64 GB, 180 min.
+# Each part is skipped when its result exists, so a rerun finishes the job.
 export RED_DATASET=THEIA_E3
 source "${RED_JOBS:-/depot/antoniob/data/lin1736/tpr/jobs/reduction}/common.sh" || exit 1
 set -uo pipefail

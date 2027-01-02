@@ -13,9 +13,6 @@
 # leaves the complete table (one file to read; 03_tdf_summary.sh rebuilds it on its own). A task whose
 # stats file exists is skipped (the CSV is still refreshed). A task whose technique has no
 # reduction_summary.json fails (run 01_reduce.sh first).
-# Gateway: normal QoS, array 0-7 two at a time, 1 GPU (required by the gateway, unused), 16 CPUs,
-# 64 GB, 90 min. Manual equivalent from the checkout root:
-#   sbatch -A antoniob --qos=normal -p a100-80gb --gres=gpu:1 -c 16 --mem=64G -t 90 --array=0-7%2 jobs/reduction/02_tdf.sh
 source "${RED_JOBS:-/depot/antoniob/data/lin1736/tpr/jobs/reduction}/common.sh" || exit 1
 set -uo pipefail
 activate_env
