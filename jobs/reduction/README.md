@@ -73,11 +73,13 @@ The CSV has one row per technique: the reduction totals (edges, nodes, bytes bef
 to `tdf_edges`, `tdf_components`, `tdf_numbers`, `tdf_bytes_f64`, `tdf_bytes_f32`,
 `tdf_overhead_pct_f64` (TDF bytes over the reduced graph's bytes), `tdf_edge_equiv` (numbers / 4, one
 raw edge being src, dst, type, time) and `tdf_bytes_f64_retain95` / `_retain90` (the stored components
-re-truncated to 95% / 90% of the weight, the paper's truncation tradeoff). Gateway shape: normal QoS,
-array 0-7 two at a time, 1 GPU (unused), 16 CPUs, 64 GB, 90 min. A task whose stats file exists is
-skipped; a technique without `reduction_summary.json` fails. The detection feature files are not
-touched: the two options the step uses (`--splits`, `--keep_keys_construction`) default to the
-detection behaviour.
+re-truncated to 95% / 90% of the weight, the paper's truncation tradeoff). Every array task ends by
+rebuilding the CSV from the stats files present, so once the array is done the CSV is the one file to
+read; `03_tdf_summary.sh` (one short job, both datasets) rebuilds it when the array ran from a commit
+without that step. Gateway shape: normal QoS, array 0-7 two at a time, 1 GPU (unused), 16 CPUs,
+64 GB, 90 min. A task whose stats file exists is skipped; a technique without
+`reduction_summary.json` fails. The detection feature files are not touched: the two options the step
+uses (`--splits`, `--keep_keys_construction`) default to the detection behaviour.
 
 ## Adding a dataset
 

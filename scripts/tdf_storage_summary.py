@@ -133,11 +133,16 @@ def build_rows(red_root, dataset, techniques):
 
 
 def write_csv(rows, path):
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "w", newline="") as f:
+    """Write the CSV through a temporary file and rename it, so concurrent writers (the array tasks
+    of jobs/reduction/02_tdf.sh each refresh the CSV when they finish) never leave a partial file."""
+    path = os.path.abspath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=COLUMNS)
         w.writeheader()
         w.writerows(rows)
+    os.replace(tmp, path)
 
 
 def main(argv=None):

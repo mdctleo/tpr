@@ -253,12 +253,17 @@ JOBS = os.path.join(ROOT, "jobs", "reduction")
 
 
 def test_launchers_parse_and_branch():
-    for name in ("02_tdf.sh", "02_tdf_theia.sh", "common.sh"):
+    for name in ("02_tdf.sh", "02_tdf_theia.sh", "03_tdf_summary.sh", "common.sh"):
         subprocess.run(["bash", "-n", os.path.join(JOBS, name)], check=True)
     with open(os.path.join(JOBS, "02_tdf.sh")) as f:
         s = f.read()
     assert s.startswith("#!/bin/bash -l\n")
     assert "[skip]" in s and "_tdf_stats.json" in s
+    assert s.count('scripts/tdf_storage_summary.py "$DATASET" --red_root "$RED"') == 2  # after skip and after fit
+    with open(os.path.join(JOBS, "03_tdf_summary.sh")) as f:
+        u = f.read()
+    assert u.startswith("#!/bin/bash -l\n") and "CLEARSCOPE_E3 THEIA_E3" in u
+    assert 'scripts/tdf_storage_summary.py "$ds" --red_root "$RED"' in u
     assert "reduction_summary.json" in s and "exit 1" in s
     assert "--from_construction" in s and "--keep_keys_construction" in s and "--splits train val test" in s
     assert "--retain" not in s and "--max_components" not in s and "--downsample" not in s  # paper defaults
