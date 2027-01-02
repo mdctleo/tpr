@@ -1015,12 +1015,12 @@ def test_reduction_launcher(tmp_path):
     env = {**os.environ, "PIDS": pids, "RED_JOBS": jobs}
     # decode for every task
     dec = subprocess.run(["bash", "-c", f"source {jobs}/common.sh; for i in 0 1 2 3 4 5 6 7; do decode_task $i; echo $TECH $OUT; done; "
-                          "decode_task 8 && echo BAD; unfused_root THEIA_E3 && echo BAD2; exit 0"],
+                          "decode_task 8 && echo BAD; unfused_root CADETS_E3 && echo BAD2; exit 0"],
                          env=env, capture_output=True, text=True)
     lines = dec.stdout.strip().splitlines()
     assert lines == [f"{t} {pids}/red_exp/CLEARSCOPE_E3/{t}" for t in
                      ("cpr", "nodemerge", "pcar", "logapprox", "winnower", "dpr_fd", "dpr_sd", "fused")], dec.stdout
-    assert "BAD" not in dec.stdout and "no unfused construction root for THEIA_E3" in dec.stderr
+    assert "BAD" not in dec.stdout and "no unfused construction root for CADETS_E3" in dec.stderr
     # stub python that records its arguments
     # the launcher's activate_env puts $PIDS/.venv/bin first on PATH, so the stub lives there
     stub = tmp_path / "pids" / ".venv" / "bin"; stub.mkdir(parents=True)
@@ -1053,7 +1053,7 @@ def test_reduction_launcher(tmp_path):
     assert not os.path.exists(os.path.join(pids, "red_exp", "CLEARSCOPE_E3", "logapprox")) and rec.exists()
     rec.unlink()
     # unknown dataset fails before anything runs
-    r = subprocess.run(["bash", launcher], env={**env2, "RED_DATASET": "THEIA_E3"}, capture_output=True, text=True)
+    r = subprocess.run(["bash", launcher], env={**env2, "RED_DATASET": "CADETS_E3"}, capture_output=True, text=True)
     assert r.returncode != 0 and "no unfused construction root" in r.stderr and not rec.exists()
 
 

@@ -48,6 +48,12 @@ db_up()   { (cd $PIDS/scripts/apptainer && make up); }
 db_down() { (cd $PIDS/scripts/apptainer && make down); }
 db_exec() { apptainer exec instance://postgres_instance "$@"; }
 
+# TDF storage on top of a technique (02_tdf.sh): components fitted on the unfused graph's timestamps
+# over train, val and test for the edges the technique kept. Output $RED/<DATASET>/tdf/<technique>
+# (<DATASET>_kde_vectors.pt + <DATASET>_tdf_stats.json); scripts/tdf_storage_summary.py joins them.
+TDF_MODEL=kairos_kde_diff          # config name for compute_tdf_pids.py (dataset settings only)
+tdf_root() { echo $RED/$DATASET/tdf/$1; }
+
 # decode_task <i> -> TECH, OUT
 decode_task() {
     local i=$1

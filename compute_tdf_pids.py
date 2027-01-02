@@ -28,6 +28,17 @@ Edge set and parsing are kde_computation.py's (extract_edge_timestamps +
 filter_merged_edges with use_timestamp_diffs=True), so the keys equal those of the
 existing DPGMM / hist / quantile vectors and of the reduced graphs built from them.
 
+Sources and key filters (Algorithm 1 = fit on the events BEFORE the reduction, keep the
+edges AFTER it):
+    --artifacts_dir R            events from R's feat_inference (train + val)
+    --from_construction R        events from R's construction windows, --splits (default train val)
+    --keep_keys_root R           keep the keys of R's feat_inference (detection prep roots)
+    --keep_keys_construction R   keep the keys of R's construction windows over the same --splits
+                                 (roots that stop at construction, e.g. red_exp/<DATASET>/<tech>)
+The size baselines (jobs/reduction/02_tdf.sh) use --from_construction <unfused root>
+--keep_keys_construction <technique root> --splits train val test: one TDF per edge key over
+all days, for the edges the technique kept. The detection features keep the defaults.
+
 Output: <output_dir>/<DATASET>_kde_vectors.pt (format 'tdf_components_v1', see
 pidsmaker/utils/tdf.py) and <output_dir>/<DATASET>_tdf_stats.json.
 
@@ -120,6 +131,13 @@ def main():
                     help="keep only edges present in this root's train+val feat_inference (the edges the "
                          "reduction kept, Algorithm 1)")
     ap.add_argument("--keep_keys_hash", default=None, help="feat_inference hash of --keep_keys_root")
+    ap.add_argument("--keep_keys_construction", default=None,
+                    help="keep only edges present in this root's construction graphs over --splits (the edges "
+                         "the reduction kept, Algorithm 1) for roots that stop at the construction stage, e.g. "
+                         "red_exp/<DATASET>/<technique>; not with --keep_keys_root")
+    ap.add_argument("--splits", nargs="+", default=["train", "val"], choices=["train", "val", "test"],
+                    help="day groups read from --from_construction (and --keep_keys_construction); the "
+                         "feat_inference source always reads train and val")
     ap.add_argument("--output_dir", required=True)
     ap.add_argument("--max_components", type=int, default=100, help="DPGMM upper bound k")
     ap.add_argument("--retain", type=float, default=tdf.DEFAULT_RETAIN)
@@ -133,6 +151,11 @@ def main():
     a = ap.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+    splits = tuple(dict.fromkeys(a.splits))  # order kept, duplicates dropped
+    if a.keep_keys_root and a.keep_keys_construction:
+        raise SystemExit("give --keep_keys_root or --keep_keys_construction, not both")
+    if splits != ("train", "val") and not a.from_construction:
+        raise SystemExit("--splits other than 'train val' needs --from_construction (feat_inference holds train and val)")
     os.makedirs(a.output_dir, exist_ok=True)
     t_all = time.time()
 
@@ -140,7 +163,7 @@ def main():
     t0 = time.time()
     if a.from_construction:
         edge_ts = edge_timestamps_from_construction(os.path.abspath(a.from_construction), a.dataset,
-                                                    n_threads=a.io_workers)
+                                                    splits=splits, n_threads=a.io_workers)
     else:
         if not a.artifacts_dir:
             raise SystemExit("give --artifacts_dir or --from_construction")
@@ -149,13 +172,18 @@ def main():
     load_seconds = time.time() - t0
     keys, gaps, counts_all = filter_merged_edges(edge_ts, a.min_occurrences, use_timestamp_diffs=True)
     post_counts = None
-    if a.keep_keys_root:
+    if a.keep_keys_root or a.keep_keys_construction:
         # Algorithm 1: TDF of every edge the reduction KEEPS, fitted on its events before the reduction
-        kept_ts = extract_edge_timestamps(cfg, a.dataset, feat_hash=a.keep_keys_hash, n_workers=a.io_workers,
-                                          artifacts_dir=os.path.abspath(a.keep_keys_root))
+        if a.keep_keys_construction:
+            kept_root = os.path.abspath(a.keep_keys_construction)
+            kept_ts = edge_timestamps_from_construction(kept_root, a.dataset, splits=splits, n_threads=a.io_workers)
+        else:
+            kept_root = os.path.abspath(a.keep_keys_root)
+            kept_ts = extract_edge_timestamps(cfg, a.dataset, feat_hash=a.keep_keys_hash, n_workers=a.io_workers,
+                                              artifacts_dir=kept_root)
         sel = [i for i, k in enumerate(keys) if k in kept_ts]
         logger.info(f"Keeping {len(sel):,} of {len(keys):,} eligible edges present after the reduction "
-                    f"({a.keep_keys_root}); events {sum(len(gaps[i]) + 1 for i in sel):,} before -> "
+                    f"({kept_root}); events {sum(len(gaps[i]) + 1 for i in sel):,} before -> "
                     f"{sum(len(kept_ts[keys[i]]) for i in sel):,} after")
         post_counts = {keys[i]: len(kept_ts[keys[i]]) for i in sel}
         keys, gaps = [keys[i] for i in sel], [gaps[i] for i in sel]
@@ -198,12 +226,14 @@ def main():
             "min_occurrences": a.min_occurrences,
             "use_timestamp_diffs": True,
             "units": "raw timestamp units (ns for DARPA E3)",
-            "splits": ["train", "val"],
+            "splits": list(splits),
             "artifacts_dir": os.path.abspath(a.artifacts_dir) if a.artifacts_dir else None,
             "feat_hash": a.feat_hash,
             "from_construction": os.path.abspath(a.from_construction) if a.from_construction else None,
             "keep_keys_root": os.path.abspath(a.keep_keys_root) if a.keep_keys_root else None,
-            "algorithm1": bool(a.from_construction and a.keep_keys_root),
+            "keep_keys_construction": (os.path.abspath(a.keep_keys_construction)
+                                       if a.keep_keys_construction else None),
+            "algorithm1": bool(a.from_construction and (a.keep_keys_root or a.keep_keys_construction)),
             "timestamps_after_reduction": ({f"{s},{d},{e}": c for (s, d, e), c in post_counts.items()}
                                            if post_counts is not None else None),
             "n_edges_total": len(counts_all),

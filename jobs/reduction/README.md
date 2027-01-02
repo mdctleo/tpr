@@ -50,6 +50,35 @@ sbatch -A antoniob --qos=standby -p a100-80gb --gres=gpu:1 -c 4 --mem=32G -t 45 
 A task whose summary exists is skipped. A task whose output root exists without a summary (a
 preempted or killed run) is removed and redone. Logs: `slurm-<jobid>_<task>.out` in the checkout root.
 
+## TDF storage on top of a technique
+
+`02_tdf.sh` (array over the same eight techniques, `02_tdf_theia.sh` the pinned Theia launcher) fits
+the TDF components that the paper stores with a reduced graph and measures their size. Per technique:
+one TDF per edge key (src, dst, edge type), fitted on the **unfused** graph's inter-arrival times over
+train, val and test (the paper's Algorithm 1: fit before the reduction), for the edges present in the
+technique's reduced root (the edges that survived). Settings are `compute_tdf_pids.py`'s defaults, the
+paper's: k = 100, components covering 99% of the weight retained, downsample above 50,000 events,
+200 iterations, seed 42, edges with >= 10 events. Only the components are stored: 3 numbers
+(w, mu, sigma) per retained component + 2 range numbers per edge.
+
+```
+red_exp/<DATASET>/tdf/<technique>/<DATASET>_kde_vectors.pt   components (format tdf_components_v1)
+                                  <DATASET>_tdf_stats.json   "storage": n_edges, components_total,
+                                                             numbers_total, bytes_stored (float64),
+                                                             bytes_float32_equiv, histogram
+red_exp/<DATASET>/tdf/storage_summary.csv                    scripts/tdf_storage_summary.py <DATASET>
+```
+
+The CSV has one row per technique: the reduction totals (edges, nodes, bytes before and after) next
+to `tdf_edges`, `tdf_components`, `tdf_numbers`, `tdf_bytes_f64`, `tdf_bytes_f32`,
+`tdf_overhead_pct_f64` (TDF bytes over the reduced graph's bytes), `tdf_edge_equiv` (numbers / 4, one
+raw edge being src, dst, type, time) and `tdf_bytes_f64_retain95` / `_retain90` (the stored components
+re-truncated to 95% / 90% of the weight, the paper's truncation tradeoff). Gateway shape: normal QoS,
+array 0-7 two at a time, 1 GPU (unused), 16 CPUs, 64 GB, 90 min. A task whose stats file exists is
+skipped; a technique without `reduction_summary.json` fails. The detection feature files are not
+touched: the two options the step uses (`--splits`, `--keep_keys_construction`) default to the
+detection behaviour.
+
 ## Adding a dataset
 
 `00_construct_theia.sh` is the template: restore the dataset's dump from `data/` into Postgres if
